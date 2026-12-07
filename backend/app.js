@@ -327,6 +327,10 @@ function createApp(db, options = {}) {
       '/api/erp/crm/opportunities',
       require('./routes/crm-opportunities.routes')(db),
     );
+    app.use(
+      '/api/erp/crm/activities',
+      require('./routes/crm-activities.routes')(db),
+    );
   } else {
     app.use('/api/erp/crm/prospects', (req, res) => {
       res.set('Cache-Control', 'private, no-store');
@@ -339,6 +343,13 @@ function createApp(db, options = {}) {
       res.set('Cache-Control', 'private, no-store');
       return res.status(503).json({
         message: 'El módulo de oportunidades requiere una conexión MySQL transaccional',
+        statusCode: 503,
+      });
+    });
+    app.use('/api/erp/crm/activities', (req, res) => {
+      res.set('Cache-Control', 'private, no-store');
+      return res.status(503).json({
+        message: 'El módulo de actividades requiere una conexión MySQL transaccional',
         statusCode: 503,
       });
     });

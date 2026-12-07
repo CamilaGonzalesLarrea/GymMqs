@@ -24,6 +24,7 @@ import ErpMarketing from './pages/ErpMarketing';
 import Direccion from './pages/Direccion';
 import CrmProspects from './pages/CrmProspects';
 import CrmOpportunities from './pages/CrmOpportunities';
+import CrmActivities from './pages/CrmActivities';
 
 // Se conservan los roles y rutas existentes del gimnasio.
 // Se incorporan las pantallas de Finanzas / Pagos y Caja sin alterar
@@ -517,6 +518,15 @@ function App() {
           element={
             <ProtectedRoute allowedRoles={CRM_ACCESS_ROLES}>
               <CrmOpportunities />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/erp/crm/activities"
+          element={
+            <ProtectedRoute allowedRoles={CRM_ACCESS_ROLES}>
+              <CrmActivities />
             </ProtectedRoute>
           }
         />

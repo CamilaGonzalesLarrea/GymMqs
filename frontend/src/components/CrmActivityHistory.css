@@ -1,0 +1,119 @@
+.crm-activity-history {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.crm-activity-history-item {
+  min-width: 0;
+  padding: 13px;
+  border: 1px solid #303030;
+  border-radius: 9px;
+  background: #171717;
+}
+
+.crm-activity-history-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+  color: #fff;
+}
+
+.crm-activity-history-heading strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.crm-activity-history-status {
+  flex: 0 0 auto;
+  padding: 4px 9px;
+  border: 1px solid transparent;
+  border-radius: 20px;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.crm-activity-history-status-pending {
+  border-color: rgba(59, 130, 246, .25);
+  background: rgba(59, 130, 246, .12);
+  color: #60a5fa;
+}
+
+.crm-activity-history-status-completed {
+  border-color: rgba(34, 197, 94, .25);
+  background: rgba(34, 197, 94, .12);
+  color: #4ade80;
+}
+
+.crm-activity-history-status-overdue {
+  border-color: rgba(245, 158, 11, .35);
+  background: rgba(245, 158, 11, .14);
+  color: #fbbf24;
+}
+
+.crm-activity-history-status-cancelled {
+  border-color: rgba(192, 0, 37, .3);
+  background: rgba(192, 0, 37, .15);
+  color: #ff536d;
+}
+
+.crm-activity-history-details {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+  margin: 0;
+}
+
+.crm-activity-history-details div {
+  min-width: 0;
+}
+
+.crm-activity-history-details dt {
+  color: #888;
+  font-size: 11px;
+}
+
+.crm-activity-history-details dd {
+  margin: 3px 0 0;
+  color: #ddd;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.crm-activity-history-details .crm-activity-history-notes {
+  grid-column: 1 / -1;
+}
+
+.crm-activity-history-empty {
+  margin: 12px 0 0;
+  padding: 14px;
+  border: 1px solid #292929;
+  border-radius: 8px;
+  background: #171717;
+  color: #999;
+  font-size: 13px;
+}
+
+.crm-activity-history-error {
+  margin: 12px 0 0;
+  padding: 12px 14px;
+  border: 1px solid rgba(192, 0, 37, .35);
+  border-radius: 8px;
+  background: rgba(192, 0, 37, .1);
+  color: #ff899b;
+  font-size: 13px;
+}
+
+@media (max-width: 600px) {
+  .crm-activity-history-details {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .crm-activity-history-details .crm-activity-history-notes {
+    grid-column: auto;
+  }
+}

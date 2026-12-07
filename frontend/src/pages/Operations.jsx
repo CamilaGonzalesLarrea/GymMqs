@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { API_URL } from '../config/api';
+import CrmActivityHistory from '../components/CrmActivityHistory';
 import './Operations.css';
 
 // Operaciones utiliza las rutas existentes. El JWT se adjunta para las
@@ -204,6 +205,9 @@ function Operations() {
   const [customerSearch, setCustomerSearch] = useState('');
   const [selectedCustomerId, setSelectedCustomerId] =
     useState(null);
+  const [customerActivities, setCustomerActivities] = useState([]);
+  const [customerActivitiesLoading, setCustomerActivitiesLoading] = useState(false);
+  const [customerActivitiesError, setCustomerActivitiesError] = useState('');
   const [showCustomerForm, setShowCustomerForm] =
     useState(false);
   const [editingCustomerId, setEditingCustomerId] =
@@ -336,6 +340,35 @@ function Operations() {
     });
     return () => controller.abort();
   }, [loadCustomers, loadPlans, loadMemberships, loadAttendances]);
+
+  useEffect(() => {
+    if (!selectedCustomerId) {
+      setCustomerActivities([]);
+      setCustomerActivitiesError('');
+      setCustomerActivitiesLoading(false);
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    setCustomerActivities([]);
+    setCustomerActivitiesError('');
+    setCustomerActivitiesLoading(true);
+    apiRequest(`/api/erp/crm/activities/customer/${selectedCustomerId}`, { signal: controller.signal })
+      .then((activities) => {
+        if (!Array.isArray(activities)) throw new Error('La respuesta del historial comercial es incorrecta.');
+        if (!controller.signal.aborted) setCustomerActivities(activities);
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted && error?.name !== 'AbortError') {
+          setCustomerActivitiesError(error.message || 'No se pudo consultar el historial comercial.');
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setCustomerActivitiesLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [selectedCustomerId]);
 
   // =====================================================
   // CAMBIAR SECCIÓN  // =====================================================
@@ -1785,6 +1818,17 @@ function Operations() {
                   </strong>
                 </div>
               </div>
+
+              <section className="customer-commercial-history">
+                <h3>Historial comercial</h3>
+                {customerActivitiesLoading ? (
+                  <p className="form-info" role="status">Cargando historial comercial...</p>
+                ) : customerActivitiesError ? (
+                  <p className="crm-activity-history-error" role="alert">{customerActivitiesError}</p>
+                ) : (
+                  <CrmActivityHistory activities={customerActivities} />
+                )}
+              </section>
 
               <h3 style={{ marginTop: '22px' }}>
                 Historial de membresías

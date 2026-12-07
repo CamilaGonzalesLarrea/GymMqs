@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Sidebar from '../components/Sidebar';
+import CrmActivityHistory from '../components/CrmActivityHistory';
 import { erpRequest } from '../config/erpApi';
 import './CrmOpportunities.css';
 
@@ -68,6 +69,7 @@ export default function CrmOpportunities() {
   const [stageReason, setStageReason] = useState('');
   const [lossReason, setLossReason] = useState('');
   const [membershipId, setMembershipId] = useState('');
+  const [activityHistory, setActivityHistory] = useState([]);
   const modalRef = useRef(null);
 
   useEffect(() => {
@@ -147,6 +149,7 @@ export default function CrmOpportunities() {
       setStageReason('');
       setLossReason(detail.loss_reason || '');
       setMembershipId(detail.membership_id ? String(detail.membership_id) : '');
+      setActivityHistory(await erpRequest(`/api/erp/crm/activities/opportunity/${item.opportunity_id}`));
       setModal({ type: 'detail', title: 'Detalle de oportunidad', item: detail });
     } catch (caught) { setError(errorMessage(caught)); }
   }
@@ -418,6 +421,10 @@ export default function CrmOpportunities() {
                   <div><dt>Responsable</dt><dd>{modal.item.responsible_name}</dd></div>
                   <div><dt>Etapa</dt><dd>{STAGES.find(([value]) => value === modal.item.stage)?.[1]}</dd></div>
                 </dl>
+                <section className="crm-op-detail-activities">
+                  <h3>Actividades comerciales</h3>
+                  <CrmActivityHistory activities={activityHistory} emptyMessage="No existen actividades relacionadas." />
+                </section>
                 {permissions.canWrite && modal.item.stage !== 'WON' && modal.item.stage !== 'LOST' && (
                   <form className="crm-op-form" onSubmit={changeStage}>
                     {stageValue && (

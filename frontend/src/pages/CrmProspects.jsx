@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Sidebar from '../components/Sidebar';
+import CrmActivityHistory from '../components/CrmActivityHistory';
 import { erpRequest } from '../config/erpApi';
 import './CrmProspects.css';
 
@@ -65,6 +66,7 @@ export default function CrmProspects() {
   const [matches, setMatches] = useState([]);
   const [history, setHistory] = useState([]);
   const [conversionView, setConversionView] = useState('choose');
+  const [activityHistory, setActivityHistory] = useState([]);
   const modalRef = useRef(null);
 
   useEffect(() => {
@@ -134,6 +136,8 @@ export default function CrmProspects() {
       } else if (type === 'convert') {
         setMatches(await erpRequest(`${ROOT}/${item.prospect_id}/customer-matches`));
         setConversionView('choose');
+      } else if (type === 'detail') {
+        setActivityHistory(await erpRequest(`/api/erp/crm/activities/prospect/${item.prospect_id}`));
       }
       setModal({ type, title: type === 'edit' ? 'Editar prospecto' : type === 'history' ? 'Historial del prospecto' : type === 'convert' ? 'Vincular con cliente' : type === 'discard' ? 'Descartar prospecto' : 'Detalle del prospecto', item: detail });
     } catch (caught) { setError(errorMessage(caught)); }
@@ -426,14 +430,14 @@ export default function CrmProspects() {
               </div>
               <div className="crm-modal-footer crm-field-full"><button className="crm-secondary" type="button" onClick={closeModal} disabled={saving}>Cancelar</button><button className="crm-danger" type="submit" disabled={saving}>{saving ? 'Descartando...' : 'Descartar prospecto'}</button></div>
             </form>}
-            {modal.type === 'detail' && <dl className="crm-detail-grid">
+            {modal.type === 'detail' && <><dl className="crm-detail-grid">
               <div><dt>Nombre completo</dt><dd>{modal.item.first_name} {modal.item.last_name}</dd></div><div><dt>Estado</dt><dd>{STATUS_LABELS[modal.item.status]}</dd></div>
               <div><dt>Telefono</dt><dd>{modal.item.phone}</dd></div><div><dt>Correo</dt><dd>{modal.item.email || '-'}</dd></div>
               <div><dt>Origen</dt><dd>{SOURCE_LABELS[modal.item.contact_source]}</dd></div><div><dt>Plan</dt><dd>{modal.item.plan_name || '-'}</dd></div>
               <div><dt>Responsable</dt><dd>{modal.item.responsible_name}</dd></div><div><dt>Cliente vinculado</dt><dd>{modal.item.customer_name || '-'}</dd></div>
               <div className="crm-field-full"><dt>Observaciones</dt><dd>{modal.item.notes || '-'}</dd></div>
               {modal.item.discard_reason && <div className="crm-field-full"><dt>Motivo de descarte</dt><dd>{modal.item.discard_reason}</dd></div>}
-            </dl>}
+            </dl><section className="crm-field-full"><h3>Historial comercial</h3><CrmActivityHistory activities={activityHistory} /></section></>}
             {modal.type === 'history' && (history.length ? <ul className="crm-history">{history.map((row, index) => <li key={index}><strong>{row.action}</strong><br />{row.description}<br /><small>{row.username || 'Usuario'} - {dateLabel(row.creationDate)}</small></li>)}</ul> : <div className="crm-empty">No hay cambios registrados.</div>)}
             {modal.type === 'convert' && (
               <div>

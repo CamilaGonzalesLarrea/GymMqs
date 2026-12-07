@@ -243,6 +243,9 @@ function Sidebar() {
             <NavLink to="/erp/crm/opportunities" end className={navClass}>
               CRM / Oportunidades
             </NavLink>
+            <NavLink to="/erp/crm/activities" end className={navClass}>
+              CRM / Agenda de actividades
+            </NavLink>
           </>
         )}
       </nav>
