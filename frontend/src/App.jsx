@@ -22,6 +22,8 @@ import ErpCash from './pages/ErpCash';
 import ErpPromotions from './pages/ErpPromotions';
 import ErpMarketing from './pages/ErpMarketing';
 import Direccion from './pages/Direccion';
+import CrmProspects from './pages/CrmProspects';
+import CrmOpportunities from './pages/CrmOpportunities';
 
 // Se conservan los roles y rutas existentes del gimnasio.
 // Se incorporan las pantallas de Finanzas / Pagos y Caja sin alterar
@@ -38,6 +40,7 @@ const PAYMENTS_ACCESS_ROLES = [...ADMIN_ROLES, ...RECEPTION_ROLES];
 const CASH_ACCESS_ROLES = [...ADMIN_ROLES, ...RECEPTION_ROLES];
 const MARKETING_ACCESS_ROLES = [...ADMIN_ROLES, ...RECEPTION_ROLES];
 const DIRECTION_ACCESS_ROLES = [...ADMIN_ROLES, ...DIRECTOR_ROLES];
+const CRM_ACCESS_ROLES = [...ADMIN_ROLES, ...RECEPTION_ROLES, ...DIRECTOR_ROLES];
 
 // Claves utilizadas también por Login.jsx y Sidebar.jsx.
 const USER_KEY = 'user';
@@ -496,6 +499,24 @@ function App() {
           element={
             <ProtectedRoute allowedRoles={MARKETING_ACCESS_ROLES}>
               <ErpMarketing />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/erp/crm/prospects"
+          element={
+            <ProtectedRoute allowedRoles={CRM_ACCESS_ROLES}>
+              <CrmProspects />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/erp/crm/opportunities"
+          element={
+            <ProtectedRoute allowedRoles={CRM_ACCESS_ROLES}>
+              <CrmOpportunities />
             </ProtectedRoute>
           }
         />

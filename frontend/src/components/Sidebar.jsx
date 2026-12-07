@@ -234,6 +234,17 @@ function Sidebar() {
             </NavLink>
           </>
         )}
+
+        {(isAdmin || isReception || isDirector) && (
+          <>
+            <NavLink to="/erp/crm/prospects" end className={navClass}>
+              CRM / Prospectos
+            </NavLink>
+            <NavLink to="/erp/crm/opportunities" end className={navClass}>
+              CRM / Oportunidades
+            </NavLink>
+          </>
+        )}
       </nav>
 
       <div className="sidebar-bottom">

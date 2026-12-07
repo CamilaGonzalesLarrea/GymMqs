@@ -1,0 +1,53 @@
+.crm-op-page,.crm-op-page *{box-sizing:border-box}.crm-op-page{min-height:100vh;background:radial-gradient(circle at 85% 0,rgba(192,0,37,.10),transparent 32%),#090909;color:#fff;font-family:"Segoe UI",Arial,sans-serif}.crm-op-layout{min-height:100vh}.crm-op-content{margin-left:245px;padding:35px 38px 60px;min-width:0}.crm-op-header{display:flex;justify-content:space-between;align-items:flex-start;gap:20px;margin-bottom:25px}.crm-op-eyebrow{color:#e12b4e;font-size:11px;font-weight:700;letter-spacing:2px;text-transform:uppercase}.crm-op-header h1{margin:8px 0 7px;font-size:34px}.crm-op-header p{margin:0;color:#a3a3a3;font-size:14px}.crm-op-primary,.crm-op-secondary,.crm-op-danger,.crm-op-success-btn{border-radius:8px;padding:11px 14px;font-family:inherit;font-weight:650;cursor:pointer}.crm-op-primary{border:0;background:#c00025;color:#fff}.crm-op-primary:hover:not(:disabled){background:#e0002d}.crm-op-secondary{border:1px solid #333;background:#1b1b1b;color:#ddd}.crm-op-danger{border:1px solid #78283a;background:#4a1722;color:#ffb4c1}.crm-op-success-btn{border:1px solid #2d7653;background:#173e2d;color:#baf1d1}.crm-op-primary:disabled,.crm-op-secondary:disabled,.crm-op-danger:disabled,.crm-op-success-btn:disabled{opacity:.45;cursor:not-allowed}.crm-op-panel{border:1px solid #292929;border-radius:14px;background:#121212;overflow:hidden}.crm-op-filters{display:grid;grid-template-columns:minmax(180px,2fr) repeat(3,minmax(130px,1fr)) auto;gap:10px;padding:16px;border-bottom:1px solid #292929}.crm-op-filters input,.crm-op-filters select,.crm-op-form input,.crm-op-form select,.crm-op-form textarea{width:100%;min-width:0;border:1px solid #333;border-radius:8px;padding:11px 13px;background:#1a1a1a;color:#fff;font-family:inherit;font-size:14px}.crm-op-filters input:focus,.crm-op-filters select:focus,.crm-op-form input:focus,.crm-op-form select:focus,.crm-op-form textarea:focus{border-color:#c00025;outline:2px solid rgba(192,0,37,.18)}.crm-op-board{display:grid;grid-template-columns:repeat(6,minmax(220px,1fr));gap:12px;overflow-x:auto;padding:16px}.crm-op-column{min-width:220px;border:1px solid #303030;border-radius:10px;background:#171717}.crm-op-column header{display:flex;justify-content:space-between;align-items:center;padding:12px;border-bottom:3px solid #3978c7}.crm-op-column header h2{margin:0;font-size:14px}.crm-op-column header span{min-width:24px;padding:4px;border-radius:99px;background:#292929;text-align:center;font-size:12px}.crm-op-contacted header{border-bottom-color:#8d63c7}.crm-op-visit_scheduled header{border-bottom-color:#dab84b}.crm-op-enrollment_pending header{border-bottom-color:#d77b31}.crm-op-won header{border-bottom-color:#3fa66b}.crm-op-lost header{border-bottom-color:#c00025}.crm-op-cards{padding:9px}.crm-op-card{margin-bottom:9px;border:1px solid #303030;border-radius:9px;background:#202020;overflow:hidden}.crm-op-card-main{width:100%;border:0;padding:13px;background:transparent;color:#fff;text-align:left;cursor:pointer}.crm-op-card-main h3{margin:0 0 5px;font-size:15px}.crm-op-plan{margin:0 0 8px;color:#aaa;font-size:12px}.crm-op-card-main strong{color:#fff;font-size:16px}.crm-op-card-main dl{display:grid;gap:5px;margin:12px 0}.crm-op-card-main dl div{display:flex;justify-content:space-between;gap:8px}.crm-op-card-main dt{color:#858585;font-size:11px}.crm-op-card-main dd{margin:0;color:#ddd;font-size:11px}.crm-op-note{height:34px;margin:8px 0;color:#bbb;font-size:12px;overflow:hidden}.crm-op-action{display:block;color:#d89d46;font-size:11px}.crm-op-card-actions{display:flex;gap:5px;padding:8px;border-top:1px solid #333}.crm-op-card-actions button{border:0;background:transparent;color:#bbb;font-size:11px;cursor:pointer}.crm-op-card-actions button:hover{color:#fff}.crm-op-no-cards,.crm-op-empty{padding:18px;text-align:center;color:#888;font-size:12px}.crm-op-pagination{display:flex;justify-content:flex-end;align-items:center;gap:12px;padding:14px;border-top:1px solid #292929;color:#aaa;font-size:12px}.crm-op-success,.crm-op-error{margin-bottom:15px;padding:12px 15px;border-radius:8px;font-size:13px}.crm-op-success{border:1px solid #2d7653;background:#173e2d;color:#baf1d1}.crm-op-error,.crm-op-modal-error{border:1px solid #78283a;background:#35151d;color:#ffc2cc}.crm-op-modal-error{margin-bottom:12px;padding:10px;border-radius:8px;font-size:13px}.crm-op-modal-bg{position:fixed;z-index:200;inset:0;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.78)}.crm-op-modal{width:min(100%,620px);max-height:90vh;overflow:auto;border:1px solid #65313e;border-radius:14px;padding:24px;background:#151515}.crm-op-modal-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:18px}.crm-op-modal-header h2{margin:0;font-size:21px}.crm-op-modal-header button{border:0;background:transparent;color:#aaa;font-size:26px;cursor:pointer}.crm-op-form{display:grid;grid-template-columns:1fr;gap:14px}.crm-op-form label{display:grid;gap:7px;color:#cfcfcf;font-size:13px;font-weight:650}.crm-op-form textarea{resize:vertical}.crm-op-form small{color:#ff6f86;font-size:12px;font-weight:400}.invalid{border-color:#e00035!important}.crm-op-hint{margin:0;color:#999;font-size:12px}.crm-op-modal-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:6px}.crm-op-detail dl{display:grid;grid-template-columns:1fr 1fr;gap:10px}.crm-op-detail dl div{padding:10px;border:1px solid #303030;border-radius:8px;background:#1a1a1a}.crm-op-detail dt{color:#888;font-size:11px}.crm-op-detail dd{margin:5px 0 0;font-size:13px}.crm-op-history ol{margin:0;padding-left:20px}.crm-op-history li{margin:13px 0;color:#ddd}.crm-op-history li span{display:block;margin-top:4px;color:#888;font-size:11px}.crm-op-history li p{margin:6px 0;color:#bbb;font-size:12px}@media(max-width:1100px){.crm-op-filters{grid-template-columns:repeat(2,minmax(160px,1fr))}.crm-op-content{padding:28px 18px}}@media(max-width:900px){.crm-op-content{margin-left:0}.crm-op-page .sidebar{display:none}.crm-op-header{flex-direction:column}.crm-op-header h1{font-size:28px}.crm-op-detail dl{grid-template-columns:1fr}}
+.crm-op-page {
+  overflow-x: hidden;
+}
+
+.crm-op-page .crm-op-content,
+.crm-op-page .crm-op-panel,
+.crm-op-page .crm-op-board,
+.crm-op-page .crm-op-column,
+.crm-op-page .crm-op-card {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.crm-op-page .crm-op-board {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-rows: minmax(210px, auto);
+  gap: 16px;
+  overflow-x: hidden;
+}
+
+.crm-op-page .crm-op-column {
+  min-height: 210px;
+  overflow-wrap: anywhere;
+}
+
+.crm-op-page .crm-op-column header h2,
+.crm-op-page .crm-op-card-main,
+.crm-op-page .crm-op-card-main h3,
+.crm-op-page .crm-op-plan,
+.crm-op-page .crm-op-note,
+.crm-op-page .crm-op-card-main dt,
+.crm-op-page .crm-op-card-main dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.crm-op-page .crm-op-note {
+  height: auto;
+  overflow: visible;
+}
+
+@media (max-width: 1100px) {
+  .crm-op-page .crm-op-board {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 650px) {
+  .crm-op-page .crm-op-board {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

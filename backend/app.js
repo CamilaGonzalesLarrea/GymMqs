@@ -317,6 +317,33 @@ function createApp(db, options = {}) {
     require('./routes/erp-direction.routes')(db),
   );
 
+  // CRM / Gestion de prospectos. Las rutas reutilizan JWT y permisos CRM.
+  if (typeof db?.getConnection === 'function') {
+    app.use(
+      '/api/erp/crm/prospects',
+      require('./routes/crm-prospects.routes')(db),
+    );
+    app.use(
+      '/api/erp/crm/opportunities',
+      require('./routes/crm-opportunities.routes')(db),
+    );
+  } else {
+    app.use('/api/erp/crm/prospects', (req, res) => {
+      res.set('Cache-Control', 'private, no-store');
+      return res.status(503).json({
+        message: 'El módulo de prospectos requiere una conexión MySQL transaccional',
+        statusCode: 503,
+      });
+    });
+    app.use('/api/erp/crm/opportunities', (req, res) => {
+      res.set('Cache-Control', 'private, no-store');
+      return res.status(503).json({
+        message: 'El módulo de oportunidades requiere una conexión MySQL transaccional',
+        statusCode: 503,
+      });
+    });
+  }
+
   // A partir de aquí continúa tu código existente.
   app.use(
     '/customers',
