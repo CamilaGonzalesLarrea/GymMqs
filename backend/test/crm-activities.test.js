@@ -77,6 +77,45 @@ test('activity rejects past dates and mismatched opportunities', async () => {
   );
 });
 
+test('activity can be created from a prospect without adding or linking an opportunity', async () => {
+  let insertedActivity;
+  const connection = {
+    async beginTransaction() {},
+    async commit() {},
+    async rollback() {},
+    release() {},
+    async query(sql, params) {
+      if (/INSERT INTO crm_activities/.test(sql)) {
+        insertedActivity = params;
+        return [{ insertId: 12 }];
+      }
+      if (/INSERT INTO crm_activity_history/.test(sql)) return [{ insertId: 1 }];
+      throw new Error(`Unexpected transaction query: ${sql}`);
+    },
+  };
+  const db = {
+    async getConnection() { return connection; },
+    async query(sql) {
+      if (/SELECT 1 FROM users u/.test(sql)) return [[{ allowed: 1 }]];
+      if (/FROM crm_prospects/.test(sql)) return [[{ prospect_id: 4, status: 'NEW' }]];
+      if (/FROM users u JOIN roles/.test(sql)) return [[{ allowed: 1 }]];
+      if (/SELECT activity_id FROM crm_activities/.test(sql)) return [[]];
+      if (/FROM crm_activities a/.test(sql)) return [[{ activity_id: 12, prospect_id: 4, opportunity_id: null }]];
+      throw new Error(`Unexpected service query: ${sql}`);
+    },
+  };
+  const activity = await new CrmActivitiesService(db).create({
+    prospect_id: 4,
+    activity_type: 'CALL',
+    subject: 'Llamar al prospecto',
+    scheduled_at: '2099-01-01T10:00',
+    assigned_user_id: 7,
+  }, 7);
+  assert.equal(insertedActivity[0], 4);
+  assert.equal(insertedActivity[1], null);
+  assert.equal(activity.opportunity_id, null);
+});
+
 test('completed and cancelled activities cannot be modified or cancelled again', async () => {
   for (const status of ['COMPLETED', 'CANCELLED']) {
     let rolledBack = false;
@@ -162,7 +201,7 @@ test('completion requires detail only for Otro and rejects future realization ti
   const service = new CrmActivitiesService(db);
   await assert.rejects(
     service.complete(3, { result: 'OTHER' }, 7),
-    (error) => error.status === 400 && /descripcion del resultado/.test(error.message),
+    (error) => error.status === 400 && /descripci[oó]n del resultado/.test(error.message),
   );
   const future = new Date(Date.now() + 86400000);
   const dateParts = new Intl.DateTimeFormat('en-CA', {
@@ -200,4 +239,91 @@ test('customer commercial history includes linked prospect activities and labels
   assert.equal(activities[0].display_status, 'COMPLETED');
   assert.equal(activities[1].display_status, 'OVERDUE');
   assert.equal(activities[2].display_status, 'CANCELLED');
+});
+
+test('reminders separate today, next 24 hours and overdue while excluding completed and cancelled activities', async () => {
+  function boliviaDateTime(timestamp) {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/La_Paz',
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+    }).formatToParts(new Date(timestamp));
+    const values = Object.fromEntries(parts.filter((part) => part.type !== 'literal').map((part) => [part.type, part.value]));
+    return `${values.year}-${values.month}-${values.day} ${values.hour}:${values.minute}:${values.second}`;
+  }
+
+  const fixtures = [
+    { activity_id: 1, status: 'PENDING', scheduled_at: boliviaDateTime(Date.now() + 2 * 60 * 60 * 1000) },
+    { activity_id: 2, status: 'PENDING', scheduled_at: boliviaDateTime(Date.now() - 60 * 60 * 1000) },
+    { activity_id: 3, status: 'COMPLETED', scheduled_at: boliviaDateTime(Date.now() + 60 * 60 * 1000) },
+    { activity_id: 4, status: 'CANCELLED', scheduled_at: boliviaDateTime(Date.now() + 60 * 60 * 1000) },
+  ];
+  const queryBounds = {};
+  function matchingRows(sql, params) {
+    const group = params.length === 1 ? 'overdue' :
+      sql.includes('a.scheduled_at <= ?') ? 'next24h' : 'today';
+    queryBounds[group] = params;
+    return fixtures.filter((item) => {
+      if (item.status !== 'PENDING') return false;
+      if (group === 'overdue') return item.scheduled_at < params[0];
+      return item.scheduled_at >= params[0] &&
+        (group === 'today' ? item.scheduled_at < params[1] : item.scheduled_at <= params[1]);
+    });
+  }
+  const db = {
+    async query(sql, params) {
+      if (/SELECT COUNT\(\*\) AS total FROM crm_activities/.test(sql)) {
+        return [[{ total: matchingRows(sql, params).length }]];
+      }
+      if (/SELECT a\.activity_id/.test(sql)) return [matchingRows(sql, params)];
+      throw new Error(`Unexpected reminder query: ${sql}`);
+    },
+    async getConnection() { throw new Error('No requiere transacción'); },
+  };
+
+  const reminders = await new CrmActivitiesService(db).reminders();
+  assert.ok(queryBounds.today[1].endsWith('00:00:00'));
+  assert.equal(queryBounds.next24h.length, 2);
+  assert.match(queryBounds.overdue[0], /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+  assert.equal(reminders.next24h.items.some((item) => item.activity_id === 1), true);
+  assert.deepEqual(reminders.overdue.items.map((item) => item.activity_id), [2]);
+  assert.equal(reminders.overdue.items[0].display_status, 'OVERDUE');
+  for (const group of Object.values(reminders)) {
+    assert.equal(group.count, group.items.length);
+    assert.ok(group.items.every((item) => item.status === 'PENDING'));
+    assert.ok(group.items.every((item) => ![3, 4].includes(item.activity_id)));
+  }
+});
+
+test('selecting a reminder discards prior agenda filters from the request', async () => {
+  const helperUrl = pathToFileURL(path.resolve(__dirname, '../../frontend/src/pages/crmActivityFilters.js'));
+  const { activityListParams } = await import(helperUrl.href);
+  const filters = { search: 'Ana', status: 'COMPLETED', activity_type: 'CALL', assigned_user_id: '7', from: '2025-01-01', to: '2025-01-02' };
+  assert.deepEqual(activityListParams(2, filters, 'today'), { page: 2, limit: 15, reminder: 'today' });
+  assert.deepEqual(activityListParams(1, filters, ''), { page: 1, limit: 15, ...filters });
+});
+
+test('activity creation remains protected by CRM write permission', async () => {
+  let openedConnection = false;
+  const db = {
+    async query(sql) {
+      if (/SELECT 1 FROM users u/.test(sql)) return [[]];
+      throw new Error(`Unexpected query: ${sql}`);
+    },
+    async getConnection() {
+      openedConnection = true;
+      throw new Error('No debe abrir transacción');
+    },
+  };
+  await assert.rejects(
+    new CrmActivitiesService(db).create({
+      prospect_id: 1,
+      activity_type: 'CALL',
+      subject: 'Llamar',
+      scheduled_at: '2099-01-01T10:00',
+      assigned_user_id: 7,
+    }, 7),
+    (error) => error.status === 403,
+  );
+  assert.equal(openedConnection, false);
 });

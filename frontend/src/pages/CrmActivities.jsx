@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Sidebar from '../components/Sidebar';
+import CrmActivityForm from '../components/CrmActivityForm';
+import { activityActionLabel } from '../components/crmActivityLabels';
 import { erpRequest } from '../config/erpApi';
+import { activityListParams } from './crmActivityFilters';
 import { apiDateTime, trimmed } from './crmActivityForm';
 import './CrmActivities.css';
 
 const ROOT = '/api/erp/crm/activities';
 const EMPTY_FORM = { prospect_id: '', opportunity_id: '', activity_type: 'CALL', subject: '', scheduled_at: '', assigned_user_id: '', notes: '' };
+const EMPTY_FILTERS = { search: '', assigned_user_id: '', status: '', activity_type: '', from: '', to: '' };
 
 function roleInfo() {
   try {
@@ -23,11 +27,19 @@ function dateLabel(value) {
   const date = new Date(String(value).replace(' ', 'T'));
   return Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat('es-BO', { dateStyle: 'short', timeStyle: 'short' }).format(date) : '-';
 }
+function scheduledDateLabel(value) {
+  if (!value) return '-';
+  const raw = String(value).replace(' ', 'T');
+  const date = new Date(/[zZ]|[+-]\d{2}:\d{2}$/.test(raw) ? raw : `${raw}-04:00`);
+  return Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat('es-BO', { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/La_Paz' }).format(date) : '-';
+}
 
 export default function CrmActivities() {
-  const permissions = useMemo(roleInfo, []);
+  const permissions = useMemo(() => roleInfo(), []);
   const [options, setOptions] = useState({ prospects: [], opportunities: [], responsible_users: [], types: [], results: [] });
-  const [filters, setFilters] = useState({ search: '', assigned_user_id: '', status: '', activity_type: '', from: '', to: '' });
+  const [filters, setFilters] = useState(EMPTY_FILTERS);
+  const [reminderFilter, setReminderFilter] = useState('');
+  const [reminders, setReminders] = useState({ today: { count: 0, items: [] }, next24h: { count: 0, items: [] }, overdue: { count: 0, items: [] } });
   const [data, setData] = useState({ items: [], summary: {}, total: 0, pages: 1 });
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(false);
@@ -52,12 +64,20 @@ export default function CrmActivities() {
   const load = useCallback(async (signal) => {
     setLoading(true); setError('');
     try {
-      const params = { page, limit: 15 };
-      Object.entries(filters).forEach(([key, value]) => { if (value) params[key] = value; });
+      const params = activityListParams(page, filters, reminderFilter);
       setData(await erpRequest(ROOT, { params, signal }));
     } catch (caught) { if (caught?.code !== 'REQUEST_CANCELLED') setError(errorMessage(caught)); }
     finally { setLoading(false); }
-  }, [filters, page]);
+  }, [filters, page, reminderFilter]);
+
+  const loadReminders = useCallback(async (signal) => {
+    try {
+      const result = await erpRequest(`${ROOT}/reminders`, { signal });
+      setReminders(result);
+    } catch (caught) {
+      if (caught?.code !== 'REQUEST_CANCELLED') setError(errorMessage(caught));
+    }
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -67,13 +87,44 @@ export default function CrmActivities() {
 
   useEffect(() => {
     const controller = new AbortController();
+    Promise.resolve().then(() => {
+      if (!controller.signal.aborted) loadReminders(controller.signal);
+    });
+    return () => controller.abort();
+  }, [loadReminders]);
+
+  useEffect(() => {
+    const controller = new AbortController();
     Promise.resolve().then(() => { if (!controller.signal.aborted) load(controller.signal); });
     return () => controller.abort();
   }, [load]);
 
   function openCreate() {
-    setForm({ ...EMPTY_FORM, assigned_user_id: String(JSON.parse(localStorage.getItem('user') || '{}')?.id || '') });
-    setFormErrors({}); setModalError(''); setModal({ type: 'form', title: 'Nueva actividad' });
+    setModalError(''); setModal({ type: 'form', title: 'Nueva actividad' });
+  }
+
+  async function handleActivityCreated() {
+    setSuccess('Actividad programada correctamente.');
+    setModal(null);
+    await Promise.all([load(), loadReminders()]);
+  }
+
+  function updateFilters(nextFilters) {
+    setFilters(nextFilters);
+    setReminderFilter('');
+    setPage(1);
+  }
+
+  function selectReminder(value) {
+    setFilters(EMPTY_FILTERS);
+    setReminderFilter(value);
+    setPage(1);
+  }
+
+  function clearFilters() {
+    setFilters(EMPTY_FILTERS);
+    setReminderFilter('');
+    setPage(1);
   }
 
   async function openHistory(activity) {
@@ -127,10 +178,9 @@ export default function CrmActivities() {
         assigned_user_id: Number(form.assigned_user_id),
         notes: trimmed(form.notes) || null,
       };
-      if (modal.type === 'form') await erpRequest(ROOT, { method: 'POST', body });
-      else await erpRequest(`${ROOT}/${modal.item.activity_id}`, { method: 'PATCH', body });
-      setSuccess(modal.type === 'form' ? 'Actividad programada correctamente.' : 'Actividad actualizada correctamente.');
-      setModal(null); await load();
+      await erpRequest(`${ROOT}/${modal.item.activity_id}`, { method: 'PATCH', body });
+      setSuccess('Actividad actualizada correctamente.');
+      setModal(null); await Promise.all([load(), loadReminders()]);
     } catch (caught) { setModalError(errorMessage(caught)); }
     finally { setSaving(false); }
   }
@@ -185,7 +235,7 @@ export default function CrmActivities() {
         await erpRequest(`${ROOT}/${modal.item.activity_id}/follow-up`, { method: 'POST', body: { activity_type: form.activity_type, subject: trimmed(form.subject), scheduled_at: apiDateTime(form.scheduled_at), assigned_user_id: Number(form.assigned_user_id), notes: trimmed(form.notes) || null } });
         setSuccess('Seguimiento creado correctamente.');
       }
-      setModal(null); await load();
+      setModal(null); await Promise.all([load(), loadReminders()]);
     } catch (caught) { setModalError(errorMessage(caught)); }
     finally { setSaving(false); }
   }
@@ -206,19 +256,56 @@ export default function CrmActivities() {
         <article className="crm-card"><span>Actividades vencidas</span><strong>{summary.OVERDUE || 0}</strong></article>
         <article className="crm-card"><span>Actividades canceladas</span><strong>{summary.CANCELLED || 0}</strong></article>
       </section>
+      <section className="crm-reminders" aria-labelledby="crm-reminders-title">
+        <div className="crm-reminders-heading">
+          <h2 id="crm-reminders-title">Recordatorios internos</h2>
+          <p>Las categorías «Hoy» y «Próximas 24 horas» pueden coincidir. Cada recordatorio abre las actividades de su categoría en la agenda.</p>
+        </div>
+        <div className="crm-reminders-grid">
+          {[
+            ['today', 'Hoy', 'crm-reminder-today'],
+            ['next24h', 'Próximas 24 horas', 'crm-reminder-upcoming'],
+            ['overdue', 'Vencidas', 'crm-reminder-overdue'],
+          ].map(([key, label, style]) => (
+            <article className={`crm-reminder ${style}`} key={key}>
+              <button type="button" className="crm-reminder-title" onClick={() => selectReminder(key)}>
+                <span>{label}</span><strong>{reminders[key].count}</strong>
+              </button>
+              {reminders[key].items.length ? (
+                <ul>
+                  {reminders[key].items.map((activity) => (
+                    <li key={activity.activity_id}>
+                      <button type="button" onClick={() => selectReminder(key)}>
+                        <strong>{activity.subject || 'Actividad comercial'}</strong>
+                        <span>{activity.prospect_name} · {scheduledDateLabel(activity.scheduled_at)}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : <p className="crm-reminder-empty">No hay actividades en esta categoría.</p>}
+              {reminders[key].count > reminders[key].items.length && (
+                <button className="crm-reminder-more" type="button" onClick={() => selectReminder(key)}>
+                  Ver todas ({reminders[key].count})
+                </button>
+              )}
+            </article>
+          ))}
+        </div>
+      </section>
       <section className="crm-panel">
         <div className="crm-filters crm-activity-filters">
-          <input value={filters.search} onChange={(e) => setFilters({ ...filters, search: e.target.value })} placeholder="Buscar prospecto o asunto" />
-          <select value={filters.assigned_user_id} onChange={(e) => setFilters({ ...filters, assigned_user_id: e.target.value })}><option value="">Todos los responsables</option>{options.responsible_users.map((u) => <option key={u.id_user} value={u.id_user}>{u.username}</option>)}</select>
-          <select value={filters.status} onChange={(e) => setFilters({ ...filters, status: e.target.value })}><option value="">Todos los estados</option><option value="PENDING">Pendiente</option><option value="OVERDUE">Vencida</option><option value="COMPLETED">Completada</option><option value="CANCELLED">Cancelada</option></select>
-          <select value={filters.activity_type} onChange={(e) => setFilters({ ...filters, activity_type: e.target.value })}><option value="">Todos los tipos</option>{options.types.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}</select>
-          <input type="date" value={filters.from} onChange={(e) => setFilters({ ...filters, from: e.target.value })} aria-label="Fecha inicial" />
-          <input type="date" value={filters.to} onChange={(e) => setFilters({ ...filters, to: e.target.value })} aria-label="Fecha final" />
-          <button className="crm-secondary" type="button" onClick={() => { setFilters({ search: '', assigned_user_id: '', status: '', activity_type: '', from: '', to: '' }); setPage(1); }}>Limpiar</button>
+          <input value={filters.search} onChange={(e) => updateFilters({ ...filters, search: e.target.value })} placeholder="Buscar prospecto o asunto" />
+          <select value={filters.assigned_user_id} onChange={(e) => updateFilters({ ...filters, assigned_user_id: e.target.value })}><option value="">Todos los responsables</option>{options.responsible_users.map((u) => <option key={u.id_user} value={u.id_user}>{u.username}</option>)}</select>
+          <select value={filters.status} onChange={(e) => updateFilters({ ...filters, status: e.target.value })}><option value="">Todos los estados</option><option value="PENDING">Pendiente</option><option value="OVERDUE">Vencida</option><option value="COMPLETED">Completada</option><option value="CANCELLED">Cancelada</option></select>
+          <select value={filters.activity_type} onChange={(e) => updateFilters({ ...filters, activity_type: e.target.value })}><option value="">Todos los tipos</option>{options.types.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}</select>
+          <input type="date" value={filters.from} onChange={(e) => updateFilters({ ...filters, from: e.target.value })} aria-label="Fecha inicial" />
+          <input type="date" value={filters.to} onChange={(e) => updateFilters({ ...filters, to: e.target.value })} aria-label="Fecha final" />
+          <button className="crm-secondary" type="button" onClick={clearFilters}>Limpiar</button>
         </div>
+        {reminderFilter && <div className="crm-active-reminder-filter">Filtro activo: {reminderFilter === 'today' ? 'Hoy' : reminderFilter === 'next24h' ? 'Próximas 24 horas' : 'Vencidas'} <button type="button" onClick={clearFilters}>Quitar filtro</button></div>}
         {loading ? <div className="crm-loading">Cargando actividades...</div> : (
           <div className="crm-table-wrap"><table className="crm-table"><thead><tr><th>Fecha y hora</th><th>Tipo</th><th>Prospecto</th><th>Asunto</th><th>Responsable</th><th>Estado</th><th>Acciones</th></tr></thead><tbody>
-            {data.items.map((row) => <tr key={row.activity_id}><td>{dateLabel(row.scheduled_at)}</td><td>{options.types.find((t) => t.value === row.activity_type)?.label || row.activity_type}</td><td>{row.prospect_name}</td><td>{row.subject || '-'}</td><td>{row.responsible_name}</td><td><span className={`crm-status crm-status-${statusClass(row)}`}>{statusLabel(row)}</span></td><td><div className="crm-actions">
+            {data.items.map((row) => <tr key={row.activity_id}><td>{scheduledDateLabel(row.scheduled_at)}</td><td>{options.types.find((t) => t.value === row.activity_type)?.label || 'Tipo no disponible'}</td><td>{row.prospect_name}</td><td>{row.subject || '-'}</td><td>{row.responsible_name}</td><td><span className={`crm-status crm-status-${statusClass(row)}`}>{statusLabel(row)}</span></td><td><div className="crm-actions">
               {permissions.canWrite && row.status === 'PENDING' && <><button className="crm-link" type="button" onClick={() => openAction(row, 'complete')}>Completar</button><button className="crm-link" type="button" onClick={() => openAction(row, 'reschedule')}>Reprogramar</button><button className="crm-link" type="button" onClick={() => openAction(row, 'cancel')}>Cancelar</button></>}
               {permissions.canWrite && row.status === 'COMPLETED' && <button className="crm-link" type="button" onClick={() => openAction(row, 'follow')}>Seguimiento</button>}
               <button className="crm-link" type="button" onClick={() => openHistory(row)}>Historial</button>
@@ -232,9 +319,15 @@ export default function CrmActivities() {
         <header className="crm-modal-header"><h2>{modal.title}</h2><button className="crm-secondary" type="button" onClick={closeModal}>Cerrar</button></header>
         <div className="crm-modal-body">
           {modalError && <div className="crm-form-error crm-modal-error" role="alert">{modalError}</div>}
-          {modal.type === 'history' ? (history.length ? <ul className="crm-history">{history.map((row) => <li key={row.activity_history_id}><strong>{row.action_type}</strong><br />{row.reason || '-'}<br /><small>{row.username} · {dateLabel(row.changed_at)}</small></li>)}</ul> : <div className="crm-empty">No hay cambios registrados.</div>) : (
-            <form className="crm-form" noValidate onSubmit={['form', 'edit', 'follow'].includes(modal.type) ? (modal.type === 'follow' ? actionSubmit : submit) : actionSubmit}>
-              {['form', 'edit', 'follow'].includes(modal.type) && <>
+          {modal.type === 'history' ? (history.length ? <ul className="crm-history">{history.map((row) => <li key={row.activity_history_id}><strong>{activityActionLabel(row.action_type)}</strong><br />{row.reason || '-'}<br /><small>{row.username} · {dateLabel(row.changed_at)}</small></li>)}</ul> : <div className="crm-empty">No hay cambios registrados.</div>) : modal.type === 'form' ? (
+            <CrmActivityForm
+              options={options}
+              onCancel={closeModal}
+              onCreated={handleActivityCreated}
+            />
+          ) : (
+            <form className="crm-form" noValidate onSubmit={['edit', 'follow'].includes(modal.type) ? (modal.type === 'follow' ? actionSubmit : submit) : actionSubmit}>
+              {['edit', 'follow'].includes(modal.type) && <>
                 {modal.type !== 'follow' && <div className="crm-field"><label>Prospecto *</label><select value={form.prospect_id} onChange={(e) => setForm({ ...form, prospect_id: e.target.value, opportunity_id: '' })} disabled={modal.type === 'edit'}><option value="">Seleccionar prospecto</option>{options.prospects.map((p) => <option key={p.prospect_id} value={p.prospect_id}>{p.prospect_name}</option>)}</select>{formErrors.prospect_id && <span className="crm-field-error">{formErrors.prospect_id}</span>}</div>}
                 {modal.type !== 'follow' && <div className="crm-field"><label>Oportunidad relacionada</label><select value={form.opportunity_id} onChange={(e) => setForm({ ...form, opportunity_id: e.target.value })}><option value="">Sin oportunidad</option>{options.opportunities.filter((o) => String(o.prospect_id) === String(form.prospect_id)).map((o) => <option key={o.opportunity_id} value={o.opportunity_id}>Oportunidad #{o.opportunity_id}</option>)}</select></div>}
                 <div className="crm-field"><label>Tipo de actividad *</label><select value={form.activity_type} onChange={(e) => setForm({ ...form, activity_type: e.target.value })}>{options.types.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}</select></div>

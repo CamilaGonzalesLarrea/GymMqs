@@ -24,7 +24,7 @@ function positiveId(value, label) {
     : typeof value === 'string' ? value : '';
   if (!/^[1-9]\d*$/.test(raw)) throw new BadRequestException(`${label} debe ser un entero positivo`);
   const id = Number(raw);
-  if (!Number.isSafeInteger(id) || id > MAX_ID) throw new BadRequestException(`${label} esta fuera de rango`);
+  if (!Number.isSafeInteger(id) || id > MAX_ID) throw new BadRequestException(`${label} está fuera de rango`);
   return id;
 }
 
@@ -33,7 +33,7 @@ function cleanText(value, label, max, required = false) {
     if (required) throw new BadRequestException(`${label} es obligatorio`);
     return null;
   }
-  if (typeof value !== 'string') throw new BadRequestException(`${label} debe ser texto valido`);
+  if (typeof value !== 'string') throw new BadRequestException(`${label} debe ser texto válido`);
   const text = value.replace(/[\t\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (required && !text) throw new BadRequestException(`${label} es obligatorio`);
   if (text.length > max) throw new BadRequestException(`${label} no puede superar ${max} caracteres`);
@@ -42,7 +42,7 @@ function cleanText(value, label, max, required = false) {
 
 function onlyFields(body, allowed) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
-    throw new BadRequestException('El cuerpo de la solicitud no es valido');
+    throw new BadRequestException('El cuerpo de la solicitud no es válido');
   }
   for (const key of Object.keys(body)) {
     if (!allowed.includes(key)) throw new BadRequestException(`Campo no permitido: ${key}`);
@@ -108,13 +108,13 @@ class CrmOpportunitiesService {
   }
 
   async list(query = {}) {
-    const page = positiveId(query.page || 1, 'La pagina');
-    const limit = positiveId(query.limit || 15, 'El limite');
-    if (limit > 100) throw new BadRequestException('El limite no puede superar 100');
+    const page = positiveId(query.page || 1, 'La página');
+    const limit = positiveId(query.limit || 15, 'El límite');
+    if (limit > 100) throw new BadRequestException('El límite no puede superar 100');
     const conditions = [];
     const params = [];
     if (query.search) {
-      const search = cleanText(query.search, 'La busqueda', 100);
+      const search = cleanText(query.search, 'La búsqueda', 100);
       const term = `%${search}%`;
       conditions.push('(p.first_name LIKE ? OR p.last_name LIKE ?)');
       params.push(term, term);
@@ -124,7 +124,7 @@ class CrmOpportunitiesService {
       params.push(positiveId(query.plan_id, 'El plan'));
     }
     if (query.stage !== undefined && query.stage !== '') {
-      if (!STAGES.has(query.stage)) throw new BadRequestException('Etapa invalida');
+      if (!STAGES.has(query.stage)) throw new BadRequestException('Etapa inválida');
       conditions.push('o.stage = ?');
       params.push(query.stage);
     }
@@ -190,7 +190,7 @@ class CrmOpportunitiesService {
     const [plans] = await this.db.query(`
       SELECT id_plan, price FROM membership_plans WHERE id_plan = ? AND status = 'ACTIVE' LIMIT 1
     `, [planId]);
-    if (!plans.length) throw new BadRequestException('El plan seleccionado no existe o esta inactivo');
+    if (!plans.length) throw new BadRequestException('El plan seleccionado no existe o está inactivo');
     const [users] = await this.db.query(`
       SELECT 1
       FROM users u JOIN roles r ON r.id_role = u.id_role
@@ -291,9 +291,9 @@ class CrmOpportunitiesService {
     onlyFields(body, ['stage', 'change_reason']);
     const opportunityId = positiveId(id, 'La oportunidad');
     const newStage = body.stage;
-    if (!STAGES.has(newStage)) throw new BadRequestException('Etapa invalida');
-    if (newStage === 'WON' || newStage === 'LOST') throw new BadRequestException('Usa la accion correspondiente para cerrar la oportunidad');
-    const reason = cleanText(body.change_reason, 'La observacion del cambio', 1000);
+    if (!STAGES.has(newStage)) throw new BadRequestException('Etapa inválida');
+    if (newStage === 'WON' || newStage === 'LOST') throw new BadRequestException('Usa la acción correspondiente para cerrar la oportunidad');
+    const reason = cleanText(body.change_reason, 'La observación del cambio', 1000);
     const conn = await this.db.getConnection();
     try {
       await conn.beginTransaction();
@@ -301,7 +301,7 @@ class CrmOpportunitiesService {
       if (!rows.length) throw new NotFoundException('Oportunidad no encontrada');
       const previous = rows[0].stage;
       if (previous === 'WON' || previous === 'LOST') throw new BadRequestException('Una oportunidad cerrada no puede cambiar de etapa');
-      if (NEXT_STAGE[previous] !== newStage) throw new BadRequestException(`Transicion invalida: ${STAGE_LABELS[previous]} solo puede avanzar a ${STAGE_LABELS[NEXT_STAGE[previous]] || 'una etapa permitida'}`);
+      if (NEXT_STAGE[previous] !== newStage) throw new BadRequestException(`Transición inválida: ${STAGE_LABELS[previous]} solo puede avanzar a ${STAGE_LABELS[NEXT_STAGE[previous]] || 'una etapa permitida'}`);
       await conn.query('UPDATE crm_opportunities SET stage = ?, closed_at = NULL WHERE opportunity_id = ?', [newStage, opportunityId]);
       await conn.query(`
         INSERT INTO crm_opportunity_history
@@ -323,8 +323,8 @@ class CrmOpportunitiesService {
   async closeLost(id, body, actorId) {
     onlyFields(body, ['loss_reason', 'change_reason']);
     const opportunityId = positiveId(id, 'La oportunidad');
-    const lossReason = cleanText(body.loss_reason, 'El motivo de perdida', 500, true);
-    const changeReason = cleanText(body.change_reason, 'La observacion del cambio', 1000) || lossReason;
+    const lossReason = cleanText(body.loss_reason, 'El motivo de pérdida', 500, true);
+    const changeReason = cleanText(body.change_reason, 'La observación del cambio', 1000) || lossReason;
     const conn = await this.db.getConnection();
     try {
       await conn.beginTransaction();
@@ -386,8 +386,8 @@ class CrmOpportunitiesService {
   async closeWon(id, body, actorId) {
     onlyFields(body, ['membership_id', 'change_reason']);
     const opportunityId = positiveId(id, 'La oportunidad');
-    const membershipId = positiveId(body.membership_id, 'La membresia');
-    const changeReason = cleanText(body.change_reason, 'La observacion del cambio', 1000) || 'Cierre ganado con membresia y pago validos';
+    const membershipId = positiveId(body.membership_id, 'La membresía');
+    const changeReason = cleanText(body.change_reason, 'La observación del cambio', 1000) || 'Cierre ganado con membresía y pago válidos';
     const conn = await this.db.getConnection();
     try {
       await conn.beginTransaction();
@@ -400,38 +400,38 @@ class CrmOpportunitiesService {
       if (!opportunities.length) throw new NotFoundException('Oportunidad no encontrada');
       const opportunity = opportunities[0];
       if (opportunity.stage === 'WON' || opportunity.stage === 'LOST') throw new BadRequestException('La oportunidad ya se encuentra cerrada');
-      if (opportunity.stage !== 'ENROLLMENT_PENDING') throw new BadRequestException('La oportunidad debe estar en Inscripcion en tramite para cerrarla como Ganada');
-      if (!opportunity.customer_id) throw new BadRequestException('El prospecto no tiene un cliente asociado. Continua el registro desde Operaciones');
+      if (opportunity.stage !== 'ENROLLMENT_PENDING') throw new BadRequestException('La oportunidad debe estar en Inscripción en trámite para cerrarla como ganada');
+      if (!opportunity.customer_id) throw new BadRequestException('El prospecto no tiene un cliente asociado. Continúa el registro desde Operaciones');
 
       const [memberships] = await conn.query(`
         SELECT m.id_membership, m.id_customer, m.id_plan, m.status, m.start_date, m.end_date
         FROM memberships m
         WHERE m.id_membership = ? LIMIT 1 FOR UPDATE
       `, [membershipId]);
-      if (!memberships.length) throw new BadRequestException('La membresia seleccionada no existe');
+      if (!memberships.length) throw new BadRequestException('La membresía seleccionada no existe');
       const membership = memberships[0];
-      if (membership.id_customer !== opportunity.customer_id) throw new BadRequestException('La membresia pertenece a otro cliente');
-      if (membership.id_plan !== opportunity.plan_id) throw new BadRequestException('La membresia corresponde a otro plan');
-      if (membership.status === 'CANCELLED' || membership.status === 'EXPIRED') throw new BadRequestException('La membresia esta anulada, cancelada o vencida');
-      if (membership.status !== 'ACTIVE') throw new BadRequestException('La membresia sigue pendiente de pago y activacion. Continua desde Finanzas / Pagos');
+      if (membership.id_customer !== opportunity.customer_id) throw new BadRequestException('La membresía pertenece a otro cliente');
+      if (membership.id_plan !== opportunity.plan_id) throw new BadRequestException('La membresía corresponde a otro plan');
+      if (membership.status === 'CANCELLED' || membership.status === 'EXPIRED') throw new BadRequestException('La membresía está anulada, cancelada o vencida');
+      if (membership.status !== 'ACTIVE') throw new BadRequestException('La membresía sigue pendiente de pago y activación. Continúa desde Finanzas / Pagos');
 
       const [customers] = await conn.query('SELECT id_customer, status FROM customers WHERE id_customer = ? LIMIT 1', [membership.id_customer]);
-      if (!customers.length || customers[0].status !== 'ACTIVE') throw new BadRequestException('El cliente de la membresia no esta activo');
+      if (!customers.length || customers[0].status !== 'ACTIVE') throw new BadRequestException('El cliente de la membresía no está activo');
       const [plans] = await conn.query("SELECT id_plan, status FROM membership_plans WHERE id_plan = ? LIMIT 1", [membership.id_plan]);
-      if (!plans.length || plans[0].status !== 'ACTIVE') throw new BadRequestException('El plan de la membresia no esta activo');
+      if (!plans.length || plans[0].status !== 'ACTIVE') throw new BadRequestException('El plan de la membresía no está activo');
 
       const [payments] = await conn.query(`
         SELECT id_payment, status FROM payments
         WHERE id_membership = ? LIMIT 1
       `, [membershipId]);
-      if (!payments.length) throw new BadRequestException('La membresia no tiene un pago registrado');
-      if (payments[0].status !== 'REGISTERED') throw new BadRequestException('El pago registrado se encuentra anulado o no valido');
+      if (!payments.length) throw new BadRequestException('La membresía no tiene un pago registrado');
+      if (payments[0].status !== 'REGISTERED') throw new BadRequestException('El pago registrado se encuentra anulado o no es válido');
 
       const [linked] = await conn.query(`
         SELECT opportunity_id FROM crm_opportunities
         WHERE membership_id = ? AND opportunity_id <> ? LIMIT 1
       `, [membershipId, opportunityId]);
-      if (linked.length) throw new BadRequestException('La membresia ya esta vinculada a otra oportunidad');
+      if (linked.length) throw new BadRequestException('La membresía ya está vinculada a otra oportunidad');
 
       await conn.query(`
         UPDATE crm_opportunities
@@ -445,7 +445,7 @@ class CrmOpportunitiesService {
         VALUES (?, 'ENROLLMENT_PENDING', 'WON', ?, UTC_TIMESTAMP(), ?)
       `, [opportunityId, actorId, changeReason]);
       await this.audit(conn, actorId, 'OPPORTUNITY_CLOSE_WON', opportunityId,
-        `Oportunidad ganada y vinculada a membresia #${membershipId}`);
+        `Oportunidad ganada y vinculada a membresía #${membershipId}`);
       await conn.commit();
       return this.getById(opportunityId);
     } catch (error) {

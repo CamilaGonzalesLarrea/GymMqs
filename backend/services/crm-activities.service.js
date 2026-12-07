@@ -21,7 +21,7 @@ function text(value, label, max, required = false) {
     if (required) throw new BadRequestException(`${label} es obligatorio`);
     return null;
   }
-  if (typeof value !== 'string') throw new BadRequestException(`${label} debe ser texto valido`);
+  if (typeof value !== 'string') throw new BadRequestException(`${label} debe ser texto válido`);
   const clean = value.replace(/[\t\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (required && !clean) throw new BadRequestException(`${label} es obligatorio`);
   if (clean.length > max) throw new BadRequestException(`${label} no puede superar ${max} caracteres`);
@@ -29,7 +29,7 @@ function text(value, label, max, required = false) {
 }
 
 function onlyFields(body, allowed) {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new BadRequestException('El cuerpo de la solicitud no es valido');
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new BadRequestException('El cuerpo de la solicitud no es válido');
   for (const key of Object.keys(body)) if (!allowed.includes(key)) throw new BadRequestException(`Campo no permitido: ${key}`);
 }
 
@@ -43,9 +43,25 @@ function boliviaNowParts() {
   return `${values.year}-${values.month}-${values.day} ${values.hour}:${values.minute}:${values.second}`;
 }
 
+function boliviaPartsAt(timestamp) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/La_Paz',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  }).formatToParts(new Date(timestamp));
+  const values = Object.fromEntries(parts.filter((p) => p.type !== 'literal').map((p) => [p.type, p.value]));
+  return `${values.year}-${values.month}-${values.day} ${values.hour}:${values.minute}:${values.second}`;
+}
+
+function boliviaTomorrowStart(now) {
+  const [year, month, day] = now.slice(0, 10).split('-').map(Number);
+  const tomorrow = new Date(Date.UTC(year, month - 1, day + 1));
+  return `${tomorrow.toISOString().slice(0, 10)} 00:00:00`;
+}
+
 function parseBoliviaDate(value, label) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}([T ])\d{2}:\d{2}$/.test(value)) {
-    throw new BadRequestException(`${label} debe usar una fecha y hora validas`);
+    throw new BadRequestException(`${label} debe usar una fecha y hora válidas`);
   }
   const normalized = value.replace('T', ' ');
   const [date, time] = normalized.split(' ');
@@ -53,7 +69,7 @@ function parseBoliviaDate(value, label) {
   const [hour, minute] = time.split(':').map(Number);
   const candidate = new Date(Date.UTC(y, m - 1, d, hour + 4, minute, 0));
   if (candidate.getUTCFullYear() !== y || candidate.getUTCMonth() !== m - 1 || candidate.getUTCDate() !== d ||
-      hour > 23 || minute > 59) throw new BadRequestException(`${label} debe usar una fecha y hora validas`);
+      hour > 23 || minute > 59) throw new BadRequestException(`${label} debe usar una fecha y hora válidas`);
   return `${date} ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00`;
 }
 
@@ -136,29 +152,45 @@ class CrmActivitiesService {
       WHERE u.id_user = ? AND u.status = 'ACTIVE' AND r.status = 'ACTIVE'
         AND p.module_name = 'CRM' AND p.permission_code = 'CRM_ACTIVITIES_WRITE' LIMIT 1
     `, [userId]);
-    if (!users.length) throw new BadRequestException('El responsable no existe, esta inactivo o no tiene permisos');
+    if (!users.length) throw new BadRequestException('El responsable no existe, está inactivo o no tiene permisos');
   }
 
   async list(query = {}) {
-    const page = positiveId(query.page || 1, 'La pagina');
-    const limit = positiveId(query.limit || 15, 'El limite');
-    if (limit > 100) throw new BadRequestException('El limite no puede superar 100');
+    const page = positiveId(query.page || 1, 'La página');
+    const limit = positiveId(query.limit || 15, 'El límite');
+    if (limit > 100) throw new BadRequestException('El límite no puede superar 100');
     const conditions = [];
     const params = [];
     if (query.search) {
-      const term = `%${text(query.search, 'La busqueda', 100)}%`;
+      const term = `%${text(query.search, 'La búsqueda', 100)}%`;
       conditions.push('(p.first_name LIKE ? OR p.last_name LIKE ? OR a.subject LIKE ?)');
       params.push(term, term, term);
     }
     if (query.assigned_user_id) { conditions.push('a.assigned_user_id = ?'); params.push(positiveId(query.assigned_user_id, 'El responsable')); }
     if (query.status) {
-      if (!['PENDING', 'COMPLETED', 'CANCELLED', 'OVERDUE'].includes(query.status)) throw new BadRequestException('Estado invalido');
+      if (!['PENDING', 'COMPLETED', 'CANCELLED', 'OVERDUE'].includes(query.status)) throw new BadRequestException('Estado inválido');
       if (query.status === 'OVERDUE') conditions.push("a.status = 'PENDING' AND a.scheduled_at < ?");
       else conditions.push('a.status = ?');
       if (query.status === 'OVERDUE') params.push(boliviaNowParts());
       else params.push(query.status);
     }
-    if (query.activity_type) { if (!TYPES.has(query.activity_type)) throw new BadRequestException('Tipo de actividad invalido'); conditions.push('a.activity_type = ?'); params.push(query.activity_type); }
+    if (query.reminder) {
+      const now = boliviaNowParts();
+      const tomorrow = boliviaTomorrowStart(now);
+      if (query.reminder === 'today') {
+        conditions.push("a.status = 'PENDING' AND a.scheduled_at >= ? AND a.scheduled_at < ?");
+        params.push(now, tomorrow);
+      } else if (query.reminder === 'next24h') {
+        conditions.push("a.status = 'PENDING' AND a.scheduled_at >= ? AND a.scheduled_at <= ?");
+        params.push(now, boliviaPartsAt(Date.now() + 24 * 60 * 60 * 1000));
+      } else if (query.reminder === 'overdue') {
+        conditions.push("a.status = 'PENDING' AND a.scheduled_at < ?");
+        params.push(now);
+      } else {
+        throw new BadRequestException('Recordatorio inválido');
+      }
+    }
+    if (query.activity_type) { if (!TYPES.has(query.activity_type)) throw new BadRequestException('Tipo de actividad inválido'); conditions.push('a.activity_type = ?'); params.push(query.activity_type); }
     if (query.from) { parseBoliviaDate(`${query.from}T00:00`, 'La fecha inicial'); conditions.push('a.scheduled_at >= ?'); params.push(`${query.from} 00:00:00`); }
     if (query.to) { parseBoliviaDate(`${query.to}T23:59`, 'La fecha final'); conditions.push('a.scheduled_at <= ?'); params.push(`${query.to} 23:59:59`); }
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -193,6 +225,43 @@ class CrmActivitiesService {
     return { items, page, limit, total: summary.total, pages: Math.ceil(summary.total / limit), summary };
   }
 
+  async reminders() {
+    const now = boliviaNowParts();
+    const tomorrow = boliviaTomorrowStart(now);
+    const next24Hours = boliviaPartsAt(Date.now() + 24 * 60 * 60 * 1000);
+    const select = `
+      SELECT a.activity_id, a.prospect_id, a.opportunity_id, a.subject, a.activity_type,
+             a.scheduled_at, a.assigned_user_id, a.status, a.result, a.result_detail, a.notes,
+             CONCAT(p.first_name, ' ', p.last_name) AS prospect_name,
+             u.username AS responsible_name
+      FROM crm_activities a
+      JOIN crm_prospects p ON p.prospect_id = a.prospect_id
+      JOIN users u ON u.id_user = a.assigned_user_id
+      WHERE a.status = 'PENDING' AND
+    `;
+    const loadGroup = async (condition, params) => {
+      const [[count]] = await this.db.query(
+        `SELECT COUNT(*) AS total FROM crm_activities a WHERE a.status = 'PENDING' AND ${condition}`,
+        params,
+      );
+      const [items] = await this.db.query(
+        `${select} ${condition} ORDER BY a.scheduled_at ASC, a.activity_id ASC LIMIT 8`,
+        params,
+      );
+      return {
+        count: Number(count.total),
+        items: addDisplayStatus(items),
+      };
+    };
+
+    const [today, next24h, overdue] = await Promise.all([
+      loadGroup('a.scheduled_at >= ? AND a.scheduled_at < ?', [now, tomorrow]),
+      loadGroup('a.scheduled_at >= ? AND a.scheduled_at <= ?', [now, next24Hours]),
+      loadGroup('a.scheduled_at < ?', [now]),
+    ]);
+    return { today, next24h, overdue };
+  }
+
   async getById(id) {
     const [rows] = await this.db.query(`
       SELECT a.*, CONCAT(p.first_name, ' ', p.last_name) AS prospect_name,
@@ -213,7 +282,7 @@ class CrmActivitiesService {
     const prospectId = positiveId(body.prospect_id, 'El prospecto');
     const opportunityId = body.opportunity_id == null || body.opportunity_id === '' ? null : positiveId(body.opportunity_id, 'La oportunidad');
     const userId = positiveId(body.assigned_user_id, 'El responsable');
-    if (!TYPES.has(body.activity_type)) throw new BadRequestException('Tipo de actividad invalido');
+    if (!TYPES.has(body.activity_type)) throw new BadRequestException('Tipo de actividad inválido');
     const subject = text(body.subject, 'El asunto', 255, true);
     const scheduledAt = parseBoliviaDate(body.scheduled_at, 'La fecha y hora');
     if (isPast(scheduledAt)) throw new BadRequestException('No puedes programar una actividad con fecha y hora pasadas');
@@ -253,14 +322,14 @@ class CrmActivitiesService {
   async complete(id, body, actorId) {
     if (!await this.hasPermission(actorId, CRM_PERMISSIONS.ACTIVITIES_WRITE)) throw new HttpError(403, 'No tienes permiso para gestionar actividades');
     onlyFields(body, ['result', 'result_detail', 'notes', 'completed_at']);
-    if (!RESULTS.has(body.result)) throw new BadRequestException('Resultado invalido');
-    const detail = body.result === 'OTHER' ? text(body.result_detail, 'La descripcion del resultado', 1000, true) : text(body.result_detail, 'La descripcion del resultado', 1000);
+    if (!RESULTS.has(body.result)) throw new BadRequestException('Resultado inválido');
+    const detail = body.result === 'OTHER' ? text(body.result_detail, 'La descripción del resultado', 1000, true) : text(body.result_detail, 'La descripción del resultado', 1000);
     const notes = text(body.notes, 'Las observaciones del contacto', 5000);
     const hasCompletedAt = body.completed_at !== undefined && body.completed_at !== null && body.completed_at !== '';
     const completedAt = hasCompletedAt
       ? parseBoliviaDate(body.completed_at, 'La fecha y hora de realizacion')
       : boliviaNowParts();
-    if (completedAt > boliviaNowParts()) throw new BadRequestException('La fecha y hora de realizacion no puede estar en el futuro');
+    if (completedAt > boliviaNowParts()) throw new BadRequestException('La fecha y hora de realización no puede estar en el futuro');
     const conn = await this.db.getConnection();
     try {
       await conn.beginTransaction();
@@ -276,7 +345,7 @@ class CrmActivitiesService {
       await conn.query(`
         INSERT INTO crm_activity_history
           (activity_id, action_type, previous_status, new_status, previous_result, new_result, reason, changed_by)
-        VALUES (?, 'COMPLETED', 'PENDING', 'COMPLETED', ?, ?, 'Finalizacion registrada', ?)
+        VALUES (?, 'COMPLETED', 'PENDING', 'COMPLETED', ?, ?, 'Finalización registrada', ?)
       `, [activity.activity_id, activity.result, body.result, actorId]);
       await conn.commit();
       return await this.getById(activity.activity_id);
@@ -356,7 +425,7 @@ class CrmActivitiesService {
       const current = rows[0];
       if (current.status !== 'PENDING') throw new HttpError(409, 'Solo se pueden editar actividades pendientes');
       const activityType = body.activity_type !== undefined ? body.activity_type : current.activity_type;
-      if (!TYPES.has(activityType)) throw new BadRequestException('Tipo de actividad invalido');
+      if (!TYPES.has(activityType)) throw new BadRequestException('Tipo de actividad inválido');
       const subject = body.subject !== undefined ? text(body.subject, 'El asunto', 255, true) : current.subject;
       const scheduledAt = body.scheduled_at !== undefined ? parseBoliviaDate(body.scheduled_at, 'La fecha y hora') : current.scheduled_at;
       if (isPast(scheduledAt)) throw new BadRequestException('No puedes programar una actividad con fecha y hora pasadas');
@@ -375,7 +444,7 @@ class CrmActivitiesService {
         INSERT INTO crm_activity_history
           (activity_id, action_type, previous_date, new_date, previous_assigned_user_id, new_assigned_user_id,
            previous_subject, new_subject, reason, changed_by)
-        VALUES (?, 'UPDATED', ?, ?, ?, ?, ?, ?, 'Edicion de campos permitidos', ?)
+        VALUES (?, 'UPDATED', ?, ?, ?, ?, ?, ?, 'Edición de campos permitidos', ?)
       `, [activityId, current.scheduled_at, scheduledAt, current.assigned_user_id, userId, current.subject, subject, actorId]);
       await conn.commit();
       return await this.getById(activityId);
@@ -397,8 +466,8 @@ class CrmActivitiesService {
       const [rows] = await conn.query('SELECT * FROM crm_activities WHERE activity_id = ? LIMIT 1 FOR UPDATE', [activityId]);
       if (!rows.length) throw new NotFoundException('Actividad no encontrada');
       const previous = rows[0];
-      if (previous.status !== 'COMPLETED') throw new HttpError(409, 'Solo se puede crear seguimiento despues de completar una actividad');
-      if (!TYPES.has(body.activity_type)) throw new BadRequestException('Tipo de actividad invalido');
+      if (previous.status !== 'COMPLETED') throw new HttpError(409, 'Solo se puede crear seguimiento después de completar una actividad');
+      if (!TYPES.has(body.activity_type)) throw new BadRequestException('Tipo de actividad inválido');
       const subject = text(body.subject, 'El asunto', 255, true);
       const scheduledAt = parseBoliviaDate(body.scheduled_at, 'La fecha y hora');
       if (isPast(scheduledAt)) throw new BadRequestException('No puedes programar una actividad con fecha y hora pasadas');

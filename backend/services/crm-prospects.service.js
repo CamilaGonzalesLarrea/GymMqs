@@ -12,7 +12,7 @@ function positiveId(value, label) {
   const raw = typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : typeof value === 'string' ? value : '';
   if (!/^[1-9]\d*$/.test(raw)) throw new BadRequestException(`${label} debe ser un entero positivo`);
   const id = Number(raw);
-  if (!Number.isSafeInteger(id) || id > MAX_ID) throw new BadRequestException(`${label} esta fuera de rango`);
+  if (!Number.isSafeInteger(id) || id > MAX_ID) throw new BadRequestException(`${label} está fuera de rango`);
   return id;
 }
 
@@ -21,7 +21,7 @@ function cleanText(value, label, max, required = false) {
     if (required) throw new BadRequestException(`${label} es obligatorio`);
     return null;
   }
-  if (typeof value !== 'string') throw new BadRequestException(`${label} debe ser texto valido`);
+  if (typeof value !== 'string') throw new BadRequestException(`${label} debe ser texto válido`);
   const text = value.replace(/[\t\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (required && !text) throw new BadRequestException(`${label} es obligatorio`);
   if (text.length > max) throw new BadRequestException(`${label} no puede superar ${max} caracteres`);
@@ -51,7 +51,7 @@ function normalizeEmail(value) {
 }
 
 function onlyFields(body, allowed) {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new BadRequestException('El cuerpo de la solicitud no es valido');
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new BadRequestException('El cuerpo de la solicitud no es válido');
   for (const key of Object.keys(body)) {
     if (!allowed.includes(key)) throw new BadRequestException(`Campo no permitido: ${key}`);
   }
@@ -107,7 +107,7 @@ class CrmProspectsService {
       responsible_users: users,
       contact_sources: [
         { value: 'IN_PERSON', label: 'Presencial' },
-        { value: 'PHONE', label: 'Llamada telefonica' },
+        { value: 'PHONE', label: 'Llamada telefónica' },
         { value: 'WHATSAPP', label: 'WhatsApp' },
         { value: 'SOCIAL_MEDIA', label: 'Redes sociales' },
         { value: 'REFERRAL', label: 'Referencia' },
@@ -155,19 +155,19 @@ class CrmProspectsService {
   }
 
   async list(query = {}) {
-    const page = positiveId(query.page || 1, 'La pagina');
-    const limitRaw = positiveId(query.limit || 15, 'El limite');
-    if (limitRaw > 100) throw new BadRequestException('El limite no puede superar 100');
+    const page = positiveId(query.page || 1, 'La página');
+    const limitRaw = positiveId(query.limit || 15, 'El límite');
+    if (limitRaw > 100) throw new BadRequestException('El límite no puede superar 100');
     const conditions = [];
     const params = [];
     if (query.search) {
-      const search = cleanText(query.search, 'La busqueda', 100);
+      const search = cleanText(query.search, 'La búsqueda', 100);
       conditions.push('(p.first_name LIKE ? OR p.last_name LIKE ? OR p.phone LIKE ? OR p.email LIKE ?)');
       const term = `%${search}%`;
       params.push(term, term, term, term);
     }
     if (query.status) {
-      if (!STATUSES.has(query.status)) throw new BadRequestException('Estado de prospecto invalido');
+      if (!STATUSES.has(query.status)) throw new BadRequestException('Estado de prospecto inválido');
       conditions.push('p.status = ?'); params.push(query.status);
     }
     if (query.interested_plan_id !== undefined && query.interested_plan_id !== '') {
@@ -219,7 +219,7 @@ class CrmProspectsService {
   async validateRelations(planId, userId) {
     if (planId) {
       const [rows] = await this.db.query("SELECT id_plan FROM membership_plans WHERE id_plan = ? AND status = 'ACTIVE' LIMIT 1", [planId]);
-      if (!rows.length) throw new BadRequestException('El plan de membresia seleccionado no existe o esta inactivo');
+      if (!rows.length) throw new BadRequestException('El plan de membresía seleccionado no existe o está inactivo');
     }
     if (userId) {
       const [rows] = await this.db.query(`
@@ -238,18 +238,18 @@ class CrmProspectsService {
     onlyFields(body, ['first_name', 'last_name', 'phone', 'email', 'contact_source', 'interested_plan_id', 'assigned_user_id', 'status', 'notes']);
     const firstName = cleanPersonName(body.first_name, 'El nombre');
     const lastName = cleanPersonName(body.last_name, 'El apellido');
-    const phone = cleanText(body.phone, 'El telefono', 20, true);
-    const email = cleanText(body.email, 'El correo electronico', 100);
-    if (!/^.{7,20}$/.test(phone) || !/^[0-9+\-() ]+$/.test(phone)) throw new BadRequestException('El telefono no tiene un formato valido');
-    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('El correo electronico no es valido');
-    if (!SOURCES.has(body.contact_source)) throw new BadRequestException('Origen de contacto invalido');
+    const phone = cleanText(body.phone, 'El teléfono', 20, true);
+    const email = cleanText(body.email, 'El correo electrónico', 100);
+    if (!/^.{7,20}$/.test(phone) || !/^[0-9+\-() ]+$/.test(phone)) throw new BadRequestException('El teléfono no tiene un formato válido');
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('El correo electrónico no es válido');
+    if (!SOURCES.has(body.contact_source)) throw new BadRequestException('Origen de contacto inválido');
     const planId = body.interested_plan_id == null ? null : positiveId(body.interested_plan_id, 'El plan');
     const userId = positiveId(body.assigned_user_id, 'El responsable');
     await this.validateRelations(planId, userId);
     const matches = await this.findDuplicates(phone, email);
     if (matches.length) {
       const types = [...new Set(matches.map((item) => item.type === 'customer' ? 'cliente' : 'prospecto'))].join(' y ');
-      throw new BadRequestException(`Ya existe un ${types} registrado con el telefono o correo ingresado`);
+      throw new BadRequestException(`Ya existe un ${types} registrado con el teléfono o correo ingresado`);
     }
     const conn = await this.db.getConnection();
     try {
@@ -277,21 +277,21 @@ class CrmProspectsService {
     const current = await this.getById(prospectId);
     const firstName = body.first_name !== undefined ? cleanPersonName(body.first_name, 'El nombre') : current.first_name;
     const lastName = body.last_name !== undefined ? cleanPersonName(body.last_name, 'El apellido') : current.last_name;
-    const phone = body.phone !== undefined ? cleanText(body.phone, 'El telefono', 20, true) : current.phone;
-    const email = body.email !== undefined ? cleanText(body.email, 'El correo electronico', 100) : current.email;
-    if (!/^.{7,20}$/.test(phone) || !/^[0-9+\-() ]+$/.test(phone)) throw new BadRequestException('El telefono no tiene un formato valido');
-    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('El correo electronico no es valido');
+    const phone = body.phone !== undefined ? cleanText(body.phone, 'El teléfono', 20, true) : current.phone;
+    const email = body.email !== undefined ? cleanText(body.email, 'El correo electrónico', 100) : current.email;
+    if (!/^.{7,20}$/.test(phone) || !/^[0-9+\-() ]+$/.test(phone)) throw new BadRequestException('El teléfono no tiene un formato válido');
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('El correo electrónico no es válido');
     const source = body.contact_source !== undefined ? body.contact_source : current.contact_source;
-    if (!SOURCES.has(source)) throw new BadRequestException('Origen de contacto invalido');
+    if (!SOURCES.has(source)) throw new BadRequestException('Origen de contacto inválido');
     const planId = body.interested_plan_id !== undefined ? (body.interested_plan_id == null ? null : positiveId(body.interested_plan_id, 'El plan')) : current.interested_plan_id;
     const userId = body.assigned_user_id !== undefined ? positiveId(body.assigned_user_id, 'El responsable') : current.assigned_user_id;
     const status = body.status !== undefined ? body.status : current.status;
-    if (!STATUSES.has(status)) throw new BadRequestException('Estado de prospecto invalido');
+    if (!STATUSES.has(status)) throw new BadRequestException('Estado de prospecto inválido');
     const discardReason = body.discard_reason !== undefined ? cleanText(body.discard_reason, 'El motivo de descarte', 1000) : current.discard_reason;
     if (status === 'DISCARDED' && (!discardReason || !discardReason.trim())) throw new BadRequestException('El motivo es obligatorio al descartar un prospecto');
     await this.validateRelations(planId, userId);
     const matches = await this.findDuplicates(phone, email, prospectId);
-    if (matches.length) throw new BadRequestException('Ya existe otro prospecto o cliente con el telefono o correo ingresado');
+    if (matches.length) throw new BadRequestException('Ya existe otro prospecto o cliente con el teléfono o correo ingresado');
     const conn = await this.db.getConnection();
     try {
       await conn.beginTransaction();
@@ -363,10 +363,10 @@ class CrmProspectsService {
       if (createCustomer) {
         const firstName = cleanPersonName(body.first_name, 'El nombre');
         const lastName = cleanPersonName(body.last_name, 'El apellido');
-        const phone = cleanText(body.phone, 'El telefono', 20, true);
-        const email = cleanText(body.email, 'El correo electronico', 100);
-        if (!/^.{7,20}$/.test(phone) || !/^[0-9+\-() ]+$/.test(phone)) throw new BadRequestException('El telefono no tiene un formato valido');
-        if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('El correo electronico no es valido');
+        const phone = cleanText(body.phone, 'El teléfono', 20, true);
+        const email = cleanText(body.email, 'El correo electrónico', 100);
+        if (!/^.{7,20}$/.test(phone) || !/^[0-9+\-() ]+$/.test(phone)) throw new BadRequestException('El teléfono no tiene un formato válido');
+        if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('El correo electrónico no es válido');
 
         const [customerRows] = await conn.query(`
           SELECT id_customer, first_name, last_name, phone, email
@@ -382,7 +382,7 @@ class CrmProspectsService {
           (String(customer.first_name).toLowerCase() === firstName.toLowerCase() &&
            String(customer.last_name).toLowerCase() === lastName.toLowerCase())
         );
-        if (duplicate) throw new HttpError(409, 'Ya existe un cliente registrado con datos coincidentes. Utiliza la opcion Vincular cliente existente');
+        if (duplicate) throw new HttpError(409, 'Ya existe un cliente registrado con datos coincidentes. Utiliza la opción Vincular cliente existente');
 
         try {
           const [result] = await conn.query(`
@@ -393,7 +393,7 @@ class CrmProspectsService {
           finalCustomerId = result.insertId;
         } catch (error) {
           if (error?.code === 'ER_DUP_ENTRY') {
-            throw new HttpError(409, 'Ya existe un cliente registrado con datos coincidentes. Utiliza la opcion Vincular cliente existente');
+            throw new HttpError(409, 'Ya existe un cliente registrado con datos coincidentes. Utiliza la opción Vincular cliente existente');
           }
           throw error;
         }
@@ -405,7 +405,7 @@ class CrmProspectsService {
         const emailMatch = normalizeEmail(customer.email) && normalizeEmail(customer.email) === normalizeEmail(prospect.email);
         if (!phoneMatch && !emailMatch) throw new HttpError(409, 'Los datos de contacto del cliente no coinciden con el prospecto');
         const [linked] = await conn.query('SELECT prospect_id FROM crm_prospects WHERE customer_id = ? AND prospect_id <> ? LIMIT 1 FOR UPDATE', [finalCustomerId, prospectId]);
-        if (linked.length) throw new HttpError(409, 'El cliente ya esta vinculado a otro prospecto');
+        if (linked.length) throw new HttpError(409, 'El cliente ya está vinculado a otro prospecto');
       }
 
       await conn.query("UPDATE crm_prospects SET customer_id = ?, status = 'CONVERTED', discard_reason = NULL WHERE prospect_id = ?", [finalCustomerId, prospectId]);

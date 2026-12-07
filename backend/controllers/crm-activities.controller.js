@@ -18,6 +18,7 @@ function actor(req) {
 module.exports = (service) => ({
   getOptions: async (req, res) => res.json(await service.getOptions()),
   list: async (req, res) => res.json(await service.list(req.query)),
+  reminders: async (req, res) => res.json(await service.reminders()),
   getById: async (req, res) => res.json(await service.getById(req.params.id)),
   create: async (req, res) => res.status(201).json(await service.create(req.body, actor(req))),
   update: async (req, res) => res.json(await service.update(req.params.id, req.body, actor(req))),

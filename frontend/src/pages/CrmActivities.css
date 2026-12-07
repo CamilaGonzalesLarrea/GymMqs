@@ -4,6 +4,151 @@
   grid-template-columns: repeat(3, minmax(130px, 1fr)) repeat(3, minmax(130px, 1fr)) auto;
 }
 
+.crm-reminders {
+  margin: 0 0 22px;
+  padding: 18px;
+  border: 1px solid #292929;
+  border-radius: 14px;
+  background: #121212;
+}
+
+.crm-reminders-heading h2 {
+  margin: 0;
+  color: #eee;
+  font-size: 17px;
+}
+
+.crm-reminders-heading p {
+  margin: 6px 0 14px;
+  color: #999;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.crm-reminders-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.crm-reminder {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid #303030;
+  border-radius: 10px;
+  background: #171717;
+}
+
+.crm-reminder-title {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0 0 9px;
+  border: 0;
+  border-bottom: 1px solid #303030;
+  background: transparent;
+  color: #eee;
+  font: inherit;
+  font-weight: 650;
+  text-align: left;
+  cursor: pointer;
+}
+
+.crm-reminder-title strong {
+  min-width: 27px;
+  padding: 3px 7px;
+  border-radius: 20px;
+  background: #292929;
+  color: #fff;
+  text-align: center;
+}
+
+.crm-reminder-today {
+  border-top: 2px solid #60a5fa;
+}
+
+.crm-reminder-upcoming {
+  border-top: 2px solid #fbbf24;
+}
+
+.crm-reminder-overdue {
+  border-top: 2px solid #ff536d;
+}
+
+.crm-reminder ul {
+  display: grid;
+  gap: 5px;
+  max-height: 190px;
+  margin: 8px 0 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.crm-reminder li button {
+  display: grid;
+  width: 100%;
+  gap: 3px;
+  padding: 7px 5px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #ddd;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.crm-reminder li button:hover,
+.crm-reminder li button:focus-visible {
+  background: #222;
+  outline: 1px solid #555;
+}
+
+.crm-reminder li strong {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.crm-reminder li span,
+.crm-reminder-empty,
+.crm-reminder-more {
+  color: #999;
+  font-size: 11px;
+}
+
+.crm-reminder-empty {
+  margin: 10px 0 2px;
+}
+
+.crm-reminder-more {
+  margin-top: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #e58b9b;
+  cursor: pointer;
+}
+
+.crm-active-reminder-filter {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-bottom: 1px solid #292929;
+  color: #ddd;
+  font-size: 12px;
+}
+
+.crm-active-reminder-filter button {
+  border: 0;
+  background: none;
+  color: #ff899b;
+  cursor: pointer;
+}
+
 .crm-status-overdue {
   border-color: rgba(245, 158, 11, .35);
   background: rgba(245, 158, 11, .14);
@@ -32,10 +177,18 @@
   .crm-activity-filters {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+
+  .crm-reminders-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 650px) {
   .crm-activity-filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .crm-reminders-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }

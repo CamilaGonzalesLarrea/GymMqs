@@ -1,0 +1,17 @@
+.crm-activity-form select[aria-invalid="true"],
+.crm-activity-form input[aria-invalid="true"] {
+  border-color: #e00035;
+  box-shadow: 0 0 0 2px rgba(224, 0, 53, .12);
+}
+
+.crm-activity-form-loading {
+  margin: 0;
+  color: #999;
+  font-size: 13px;
+}
+
+@media (max-width: 650px) {
+  .crm-activity-form .crm-field-full {
+    grid-column: auto;
+  }
+}

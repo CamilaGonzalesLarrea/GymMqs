@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import CrmActivityForm from '../components/CrmActivityForm';
 import Sidebar from '../components/Sidebar';
 import CrmActivityHistory from '../components/CrmActivityHistory';
 import { erpRequest } from '../config/erpApi';
@@ -9,6 +10,11 @@ const PAGE_SIZE = 15;
 const MAX_NAME_LENGTH = 50;
 const NAME_PATTERN = /^\p{L}+(?:[ '\u2019-]\p{L}+)*$/u;
 const STATUS_LABELS = { NEW: 'Nuevo', IN_PROGRESS: 'En seguimiento', CONVERTED: 'Convertido', DISCARDED: 'Descartado' };
+const PROSPECT_ACTIONS = {
+  PROSPECT_CREATED: 'Prospecto creado',
+  PROSPECT_UPDATED: 'Prospecto actualizado',
+  PROSPECT_CONVERTED: 'Prospecto convertido',
+};
 const SOURCE_LABELS = { IN_PERSON: 'Presencial', PHONE: 'Llamada telefónica', WHATSAPP: 'WhatsApp', SOCIAL_MEDIA: 'Redes sociales', REFERRAL: 'Referencia', OTHER: 'Otros' };
 const EMPTY_FORM = { first_name: '', last_name: '', phone: '', email: '', contact_source: 'IN_PERSON', interested_plan_id: '', assigned_user_id: '', status: 'NEW', notes: '', discard_reason: '' };
 
@@ -45,6 +51,12 @@ function dateLabel(value) {
   return Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat('es-BO', { dateStyle: 'short', timeStyle: 'short' }).format(date) : '-';
 }
 
+function prospectHistoryDescription(description) {
+  const statusChange = /^Prospecto actualizado; estado: (.+)$/.exec(description || '');
+  if (statusChange) return `Estado actualizado: ${STATUS_LABELS[statusChange[1]] || 'Estado no disponible'}.`;
+  return description || 'Sin detalles adicionales.';
+}
+
 function errorMessage(error) {
   return typeof error?.message === 'string' && error.message.trim() ? error.message : 'No fue posible completar la operación.';
 }
@@ -67,6 +79,7 @@ export default function CrmProspects() {
   const [history, setHistory] = useState([]);
   const [conversionView, setConversionView] = useState('choose');
   const [activityHistory, setActivityHistory] = useState([]);
+  const [activitySuccess, setActivitySuccess] = useState('');
   const modalRef = useRef(null);
 
   useEffect(() => {
@@ -119,6 +132,7 @@ export default function CrmProspects() {
 
   async function openDetail(item, type = 'detail') {
     setError('');
+    setActivitySuccess('');
     setFormErrors({});
     setModalError('');
     try {
@@ -250,6 +264,24 @@ export default function CrmProspects() {
     finally { setSaving(false); }
   }
 
+  async function activityCreated() {
+    const prospectId = modal.item.prospect_id;
+    setModalError('');
+    try {
+      setActivityHistory(await erpRequest(`/api/erp/crm/activities/prospect/${prospectId}`));
+    } catch (caught) {
+      setModalError(errorMessage(caught));
+    }
+    setActivitySuccess('Actividad programada correctamente.');
+    setModal({ type: 'detail', title: 'Detalle del prospecto', item: modal.item });
+  }
+
+  function scheduleActivity() {
+    setModalError('');
+    setActivitySuccess('');
+    setModal({ type: 'schedule', title: 'Programar actividad', item: modal.item });
+  }
+
   function validateCreateCustomer() {
     const errors = {};
     const firstNameError = personNameError(form.first_name, 'first_name');
@@ -339,7 +371,7 @@ export default function CrmProspects() {
                 <tr key={item.prospect_id}>
                   <td>{item.first_name} {item.last_name}</td><td>{item.phone}</td><td>{item.email || '-'}</td>
                   <td>{SOURCE_LABELS[item.contact_source] || item.contact_source}</td><td>{item.plan_name || '-'}</td><td>{item.responsible_name}</td>
-                  <td><span className={`crm-status crm-status-${item.status === 'IN_PROGRESS' ? 'progress' : item.status.toLowerCase()}`}>{STATUS_LABELS[item.status] || item.status}</span></td>
+                  <td><span className={`crm-status crm-status-${item.status === 'IN_PROGRESS' ? 'progress' : item.status.toLowerCase()}`}>{STATUS_LABELS[item.status] || 'Estado no disponible'}</span></td>
                   <td>{dateLabel(item.created_at)}</td>
                   <td><div className="crm-actions">
                     <button className="crm-link" type="button" onClick={() => openDetail(item, 'detail')}>Ver</button>
@@ -432,13 +464,21 @@ export default function CrmProspects() {
             </form>}
             {modal.type === 'detail' && <><dl className="crm-detail-grid">
               <div><dt>Nombre completo</dt><dd>{modal.item.first_name} {modal.item.last_name}</dd></div><div><dt>Estado</dt><dd>{STATUS_LABELS[modal.item.status]}</dd></div>
-              <div><dt>Telefono</dt><dd>{modal.item.phone}</dd></div><div><dt>Correo</dt><dd>{modal.item.email || '-'}</dd></div>
+              <div><dt>Teléfono</dt><dd>{modal.item.phone}</dd></div><div><dt>Correo</dt><dd>{modal.item.email || '-'}</dd></div>
               <div><dt>Origen</dt><dd>{SOURCE_LABELS[modal.item.contact_source]}</dd></div><div><dt>Plan</dt><dd>{modal.item.plan_name || '-'}</dd></div>
               <div><dt>Responsable</dt><dd>{modal.item.responsible_name}</dd></div><div><dt>Cliente vinculado</dt><dd>{modal.item.customer_name || '-'}</dd></div>
               <div className="crm-field-full"><dt>Observaciones</dt><dd>{modal.item.notes || '-'}</dd></div>
               {modal.item.discard_reason && <div className="crm-field-full"><dt>Motivo de descarte</dt><dd>{modal.item.discard_reason}</dd></div>}
-            </dl><section className="crm-field-full"><h3>Historial comercial</h3><CrmActivityHistory activities={activityHistory} /></section></>}
-            {modal.type === 'history' && (history.length ? <ul className="crm-history">{history.map((row, index) => <li key={index}><strong>{row.action}</strong><br />{row.description}<br /><small>{row.username || 'Usuario'} - {dateLabel(row.creationDate)}</small></li>)}</ul> : <div className="crm-empty">No hay cambios registrados.</div>)}
+            </dl><section className="crm-field-full">{activitySuccess && <div className="crm-success" role="status">{activitySuccess}</div>}<h3>Historial comercial</h3><CrmActivityHistory activities={activityHistory} />
+              {permissions.canWrite && modal.item.status !== 'DISCARDED' && <button className="crm-primary crm-schedule-activity" type="button" onClick={scheduleActivity}>Programar actividad</button>}
+            </section></>}
+            {modal.type === 'schedule' && <CrmActivityForm
+              initialProspectId={modal.item.prospect_id}
+              lockProspect
+              onCancel={() => setModal({ type: 'detail', title: 'Detalle del prospecto', item: modal.item })}
+              onCreated={activityCreated}
+            />}
+            {modal.type === 'history' && (history.length ? <ul className="crm-history">{history.map((row, index) => <li key={index}><strong>{PROSPECT_ACTIONS[row.action] || 'Actualización registrada'}</strong><br />{prospectHistoryDescription(row.description)}<br /><small>{row.username || 'Usuario'} · {dateLabel(row.creationDate)}</small></li>)}</ul> : <div className="crm-empty">No hay cambios registrados.</div>)}
             {modal.type === 'convert' && (
               <div>
                 {conversionView === 'choose' && (

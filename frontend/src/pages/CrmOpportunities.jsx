@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import Sidebar from '../components/Sidebar';
+import CrmActivityForm from '../components/CrmActivityForm';
 import CrmActivityHistory from '../components/CrmActivityHistory';
+import Sidebar from '../components/Sidebar';
 import { erpRequest } from '../config/erpApi';
 import './CrmOpportunities.css';
 
@@ -14,7 +15,13 @@ const STAGES = [
   ['WON', 'Ganada'],
   ['LOST', 'Perdida'],
 ];
+const MEMBERSHIP_STATUSES = { PENDING: 'Pendiente', ACTIVE: 'Activa', EXPIRED: 'Vencida', CANCELLED: 'Cancelada' };
+const PAYMENT_STATUSES = { REGISTERED: 'Registrado', CANCELLED: 'Cancelado' };
 const EMPTY_FORM = { prospect_id: '', plan_id: '', assigned_user_id: '', notes: '' };
+
+function stageLabel(stage) {
+  return STAGES.find(([value]) => value === stage)?.[1] || 'Etapa no disponible';
+}
 
 function roleInfo() {
   try {
@@ -46,7 +53,7 @@ function moneyLabel(value) {
 }
 
 function errorMessage(error) {
-  return typeof error?.message === 'string' && error.message.trim() ? error.message : 'No fue posible completar la operacion.';
+  return typeof error?.message === 'string' && error.message.trim() ? error.message : 'No fue posible completar la operación.';
 }
 
 export default function CrmOpportunities() {
@@ -70,6 +77,7 @@ export default function CrmOpportunities() {
   const [lossReason, setLossReason] = useState('');
   const [membershipId, setMembershipId] = useState('');
   const [activityHistory, setActivityHistory] = useState([]);
+  const [activitySuccess, setActivitySuccess] = useState('');
   const modalRef = useRef(null);
 
   useEffect(() => {
@@ -138,6 +146,7 @@ export default function CrmOpportunities() {
 
   async function openDetail(item) {
     setModalError('');
+    setActivitySuccess('');
     setError('');
     try {
       const detail = await erpRequest(`${ROOT}/${item.opportunity_id}`);
@@ -152,6 +161,24 @@ export default function CrmOpportunities() {
       setActivityHistory(await erpRequest(`/api/erp/crm/activities/opportunity/${item.opportunity_id}`));
       setModal({ type: 'detail', title: 'Detalle de oportunidad', item: detail });
     } catch (caught) { setError(errorMessage(caught)); }
+  }
+
+  function openActivitySchedule() {
+    setModalError('');
+    setActivitySuccess('');
+    setModal({ type: 'schedule', title: 'Programar actividad', item: modal.item });
+  }
+
+  async function activityCreated() {
+    const opportunityId = modal.item.opportunity_id;
+    setModalError('');
+    try {
+      setActivityHistory(await erpRequest(`/api/erp/crm/activities/opportunity/${opportunityId}`));
+    } catch (caught) {
+      setModalError(errorMessage(caught));
+    }
+    setActivitySuccess('Actividad programada correctamente.');
+    setModal({ type: 'detail', title: 'Detalle de oportunidad', item: modal.item });
   }
 
   async function openEdit(item) {
@@ -178,7 +205,7 @@ export default function CrmOpportunities() {
     setLinkableMemberships([]);
     try {
       const detail = await erpRequest(`${ROOT}/${item.opportunity_id}`);
-      setModal({ type: 'won', title: 'Cerrar oportunidad como Ganada', item: detail });
+      setModal({ type: 'won', title: 'Cerrar oportunidad como ganada', item: detail });
       const memberships = await erpRequest(`${ROOT}/${item.opportunity_id}/linkable-memberships`);
       setLinkableMemberships(memberships);
     } catch (caught) { setModalError(errorMessage(caught)); }
@@ -187,7 +214,7 @@ export default function CrmOpportunities() {
   function openLost(item) {
     setLossReason('');
     setModalError('');
-    setModal({ type: 'lost', title: 'Cerrar oportunidad como Perdida', item });
+    setModal({ type: 'lost', title: 'Cerrar oportunidad como perdida', item });
   }
 
   async function saveCreate(event) {
@@ -259,7 +286,7 @@ export default function CrmOpportunities() {
     event.preventDefault();
     if (saving) return;
     if (!lossReason.trim()) {
-      setFormErrors({ loss_reason: 'El motivo de perdida es obligatorio.' });
+      setFormErrors({ loss_reason: 'El motivo de la pérdida es obligatorio.' });
       setModalError('');
       return;
     }
@@ -270,7 +297,7 @@ export default function CrmOpportunities() {
         method: 'POST',
         body: { loss_reason: lossReason.trim(), change_reason: lossReason.trim() },
       });
-      setSuccess('Oportunidad cerrada como Perdida.');
+      setSuccess('Oportunidad cerrada como perdida.');
       setModal(null);
       await load();
     } catch (caught) { setModalError(errorMessage(caught)); }
@@ -281,7 +308,7 @@ export default function CrmOpportunities() {
     event.preventDefault();
     if (saving) return;
     if (!validId(membershipId)) {
-      setFormErrors({ membership_id: 'Selecciona una membresia vinculable.' });
+      setFormErrors({ membership_id: 'Selecciona una membresía vinculable.' });
       return;
     }
     setSaving(true);
@@ -289,9 +316,9 @@ export default function CrmOpportunities() {
     try {
       await erpRequest(`${ROOT}/${modal.item.opportunity_id}/close-won`, {
         method: 'POST',
-        body: { membership_id: Number(membershipId), change_reason: 'Cierre ganado con membresia y pago validos' },
+        body: { membership_id: Number(membershipId), change_reason: 'Cierre ganado con membresía y pago válidos' },
       });
-      setSuccess('Oportunidad cerrada como Ganada.');
+      setSuccess('Oportunidad cerrada como ganada.');
       setModal(null);
       await load();
     } catch (caught) { setModalError(errorMessage(caught)); }
@@ -396,10 +423,10 @@ export default function CrmOpportunities() {
             {modal.type === 'form' && (
               <form className="crm-op-form" onSubmit={saveCreate} noValidate>
                 <label>Prospecto<select value={form.prospect_id} onChange={(event) => updateForm('prospect_id', event.target.value)} className={formErrors.prospect_id ? 'invalid' : ''}><option value="">Seleccionar prospecto</option>{options.prospects.map((item) => <option key={item.prospect_id} value={item.prospect_id}>{item.prospect_name}</option>)}</select>{formErrors.prospect_id && <small>{formErrors.prospect_id}</small>}</label>
-                <label>Plan de membresia<select value={form.plan_id} onChange={(event) => updateForm('plan_id', event.target.value)} className={formErrors.plan_id ? 'invalid' : ''}><option value="">Seleccionar plan</option>{options.plans.map((plan) => <option key={plan.id_plan} value={plan.id_plan}>{plan.plan_name} · {moneyLabel(plan.price)}</option>)}</select>{formErrors.plan_id && <small>{formErrors.plan_id}</small>}</label>
+                <label>Plan de membresía<select value={form.plan_id} onChange={(event) => updateForm('plan_id', event.target.value)} className={formErrors.plan_id ? 'invalid' : ''}><option value="">Seleccionar plan</option>{options.plans.map((plan) => <option key={plan.id_plan} value={plan.id_plan}>{plan.plan_name} · {moneyLabel(plan.price)}</option>)}</select>{formErrors.plan_id && <small>{formErrors.plan_id}</small>}</label>
                 <label>Responsable<select value={form.assigned_user_id} onChange={(event) => updateForm('assigned_user_id', event.target.value)} className={formErrors.assigned_user_id ? 'invalid' : ''}><option value="">Seleccionar responsable</option>{options.responsible_users.map((user) => <option key={user.id_user} value={user.id_user}>{user.username}</option>)}</select>{formErrors.assigned_user_id && <small>{formErrors.assigned_user_id}</small>}</label>
-                <label>Observaciones comerciales<textarea rows="4" value={form.notes} onChange={(event) => updateForm('notes', event.target.value)} placeholder="Observacion breve..." /></label>
-                <p className="crm-op-hint">El importe estimado se calculara con el precio vigente del plan seleccionado.</p>
+                <label>Observaciones comerciales<textarea rows="4" value={form.notes} onChange={(event) => updateForm('notes', event.target.value)} placeholder="Observación breve..." /></label>
+                <p className="crm-op-hint">El importe estimado se calculará con el precio vigente del plan seleccionado.</p>
                 <div className="crm-op-modal-actions"><button type="button" className="crm-op-secondary" onClick={closeModal} disabled={saving}>Cancelar</button><button type="submit" className="crm-op-primary" disabled={saving}>{saving ? 'Guardando...' : 'Registrar oportunidad'}</button></div>
               </form>
             )}
@@ -419,11 +446,15 @@ export default function CrmOpportunities() {
                   <div><dt>Plan</dt><dd>{modal.item.plan_name}</dd></div>
                   <div><dt>Importe estimado</dt><dd>{moneyLabel(modal.item.estimated_amount)}</dd></div>
                   <div><dt>Responsable</dt><dd>{modal.item.responsible_name}</dd></div>
-                  <div><dt>Etapa</dt><dd>{STAGES.find(([value]) => value === modal.item.stage)?.[1]}</dd></div>
+                  <div><dt>Etapa</dt><dd>{stageLabel(modal.item.stage)}</dd></div>
                 </dl>
                 <section className="crm-op-detail-activities">
-                  <h3>Actividades comerciales</h3>
+                  {activitySuccess && <div className="crm-op-success" role="status">{activitySuccess}</div>}
+                  <h3>Historial comercial</h3>
                   <CrmActivityHistory activities={activityHistory} emptyMessage="No existen actividades relacionadas." />
+                  {permissions.canWrite && modal.item.prospect_status !== 'DISCARDED' && !['WON', 'LOST'].includes(modal.item.stage) && (
+                    <button type="button" className="crm-op-primary crm-op-schedule-activity" onClick={openActivitySchedule}>Programar actividad</button>
+                  )}
                 </section>
                 {permissions.canWrite && modal.item.stage !== 'WON' && modal.item.stage !== 'LOST' && (
                   <form className="crm-op-form" onSubmit={changeStage}>
@@ -434,10 +465,10 @@ export default function CrmOpportunities() {
                         </select>
                       </label>
                     )}
-                    <label>Observacion del cambio<textarea rows="3" value={stageReason} onChange={(event) => setStageReason(event.target.value)} /></label>
+                    <label>Observación del cambio<textarea rows="3" value={stageReason} onChange={(event) => setStageReason(event.target.value)} /></label>
                     <div className="crm-op-modal-actions">
-                      {modal.item.stage !== 'LOST' && <button type="button" className="crm-op-danger" onClick={() => openLost(modal.item)} disabled={saving}>Cerrar como Perdida</button>}
-                      {modal.item.stage === 'ENROLLMENT_PENDING' && <button type="button" className="crm-op-success-btn" onClick={() => openWon(modal.item)} disabled={saving}>Cerrar como Ganada</button>}
+                      {modal.item.stage !== 'LOST' && <button type="button" className="crm-op-danger" onClick={() => openLost(modal.item)} disabled={saving}>Cerrar como perdida</button>}
+                      {modal.item.stage === 'ENROLLMENT_PENDING' && <button type="button" className="crm-op-success-btn" onClick={() => openWon(modal.item)} disabled={saving}>Cerrar como ganada</button>}
                       {stageValue && <button type="submit" className="crm-op-primary" disabled={saving}>{saving ? 'Guardando...' : 'Cambiar etapa'}</button>}
                     </div>
                   </form>
@@ -445,32 +476,43 @@ export default function CrmOpportunities() {
               </div>
             )}
 
+            {modal.type === 'schedule' && (
+              <CrmActivityForm
+                initialProspectId={modal.item.prospect_id}
+                initialOpportunityId={modal.item.opportunity_id}
+                lockProspect
+                lockOpportunity
+                onCancel={() => setModal({ type: 'detail', title: 'Detalle de oportunidad', item: modal.item })}
+                onCreated={activityCreated}
+              />
+            )}
+
             {modal.type === 'lost' && (
               <form className="crm-op-form" onSubmit={closeLost} noValidate>
-                <label>Motivo de la perdida<textarea rows="4" value={lossReason} onChange={(event) => { setLossReason(event.target.value); setFormErrors({}); }} className={formErrors.loss_reason ? 'invalid' : ''} />{formErrors.loss_reason && <small>{formErrors.loss_reason}</small>}</label>
-                <p className="crm-op-hint">El prospecto no sera descartado automaticamente.</p>
-                <div className="crm-op-modal-actions"><button type="button" className="crm-op-secondary" onClick={() => openDetail(modal.item)} disabled={saving}>Cancelar</button><button type="submit" className="crm-op-danger" disabled={saving}>{saving ? 'Cerrando...' : 'Confirmar perdida'}</button></div>
+                <label>Motivo de la pérdida<textarea rows="4" value={lossReason} onChange={(event) => { setLossReason(event.target.value); setFormErrors({}); }} className={formErrors.loss_reason ? 'invalid' : ''} />{formErrors.loss_reason && <small>{formErrors.loss_reason}</small>}</label>
+                <p className="crm-op-hint">El prospecto no será descartado automáticamente.</p>
+                <div className="crm-op-modal-actions"><button type="button" className="crm-op-secondary" onClick={() => openDetail(modal.item)} disabled={saving}>Cancelar</button><button type="submit" className="crm-op-danger" disabled={saving}>{saving ? 'Cerrando...' : 'Confirmar cierre como perdida'}</button></div>
               </form>
             )}
 
             {modal.type === 'won' && (
               <form className="crm-op-form" onSubmit={closeWon} noValidate>
-                <label>Membresia vinculable
+                <label>Membresía vinculable
                   <select value={membershipId} onChange={(event) => { setMembershipId(event.target.value); setFormErrors({}); }} className={formErrors.membership_id ? 'invalid' : ''}>
-                    <option value="">Seleccionar membresia</option>
-                    {linkableMemberships.map((membership) => <option key={membership.id_membership} value={membership.id_membership}>Membresia #{membership.id_membership} · {membership.status} · Pago: {membership.payment_status || 'Pendiente'}</option>)}
+                    <option value="">Seleccionar membresía</option>
+                    {linkableMemberships.map((membership) => <option key={membership.id_membership} value={membership.id_membership}>Membresía #{membership.id_membership} · {MEMBERSHIP_STATUSES[membership.status] || 'Estado no disponible'} · Pago: {PAYMENT_STATUSES[membership.payment_status] || (membership.payment_status ? 'Estado no disponible' : 'Sin registro')}</option>)}
                   </select>
                   {formErrors.membership_id && <small>{formErrors.membership_id}</small>}
                 </label>
-                <p className="crm-op-hint">El cierre solo sera valido si existe cliente, membresia activa del plan y pago registrado.</p>
-                <div className="crm-op-modal-actions"><button type="button" className="crm-op-secondary" onClick={() => openDetail(modal.item)} disabled={saving}>Cancelar</button><button type="submit" className="crm-op-success-btn" disabled={saving || linkableMemberships.length === 0}>{saving ? 'Cerrando...' : 'Confirmar Ganada'}</button></div>
+                <p className="crm-op-hint">El cierre solo será válido si existe un cliente, una membresía activa del plan y un pago registrado.</p>
+                <div className="crm-op-modal-actions"><button type="button" className="crm-op-secondary" onClick={() => openDetail(modal.item)} disabled={saving}>Cancelar</button><button type="submit" className="crm-op-success-btn" disabled={saving || linkableMemberships.length === 0}>{saving ? 'Cerrando...' : 'Confirmar cierre como ganada'}</button></div>
               </form>
             )}
 
             {modal.type === 'history' && (
               <div className="crm-op-history">
                 {history.length === 0 ? <p>Sin cambios registrados.</p> : (
-                  <ol>{history.map((row) => <li key={row.history_id}><strong>{STAGES.find(([value]) => value === row.new_stage)?.[1] || row.new_stage}</strong><span>{dateLabel(row.changed_at)} · {row.changed_by_name}</span>{row.change_reason && <p>{row.change_reason}</p>}</li>)}</ol>
+                  <ol>{history.map((row) => <li key={row.history_id}><strong>{stageLabel(row.new_stage)}</strong><span>{dateLabel(row.changed_at)} · {row.changed_by_name}</span>{row.change_reason && <p>{row.change_reason}</p>}</li>)}</ol>
                 )}
               </div>
             )}

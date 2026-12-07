@@ -31,15 +31,16 @@ const STATUSES = {
 
 function dateLabel(value) {
   if (!value) return '-';
-  const date = new Date(String(value).replace(' ', 'T'));
+  const raw = String(value).replace(' ', 'T');
+  const date = new Date(/[zZ]|[+-]\d{2}:\d{2}$/.test(raw) ? raw : `${raw}-04:00`);
   return Number.isFinite(date.getTime())
-    ? new Intl.DateTimeFormat('es-BO', { dateStyle: 'short', timeStyle: 'short' }).format(date)
+    ? new Intl.DateTimeFormat('es-BO', { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/La_Paz' }).format(date)
     : '-';
 }
 
 function activityStatus(activity) {
   const status = activity.display_status || activity.status;
-  return STATUSES[status] || ['Pendiente', 'pending'];
+  return STATUSES[status] || ['Estado no disponible', 'pending'];
 }
 
 export default function CrmActivityHistory({ activities = [], emptyMessage = 'No existen actividades comerciales.' }) {
@@ -49,7 +50,7 @@ export default function CrmActivityHistory({ activities = [], emptyMessage = 'No
     <ul className="crm-activity-history">
       {activities.map((activity) => {
         const [label, className] = activityStatus(activity);
-        const resultLabel = RESULTS[activity.result] || activity.result;
+        const resultLabel = activity.result ? RESULTS[activity.result] || 'Resultado no disponible' : '';
         return (
           <li className="crm-activity-history-item" key={activity.activity_id}>
             <div className="crm-activity-history-heading">
@@ -57,7 +58,7 @@ export default function CrmActivityHistory({ activities = [], emptyMessage = 'No
               <span className={`crm-activity-history-status crm-activity-history-status-${className}`}>{label}</span>
             </div>
             <dl className="crm-activity-history-details">
-              <div><dt>Tipo</dt><dd>{TYPES[activity.activity_type] || activity.activity_type}</dd></div>
+              <div><dt>Tipo</dt><dd>{TYPES[activity.activity_type] || 'Tipo no disponible'}</dd></div>
               <div><dt>Fecha programada</dt><dd>{dateLabel(activity.scheduled_at)}</dd></div>
               <div><dt>Responsable</dt><dd>{activity.responsible_name || '-'}</dd></div>
               {resultLabel && <div><dt>Resultado</dt><dd>{resultLabel}{activity.result_detail ? `: ${activity.result_detail}` : ''}</dd></div>}

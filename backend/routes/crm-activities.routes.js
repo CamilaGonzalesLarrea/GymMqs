@@ -32,6 +32,7 @@ module.exports = function createCrmActivitiesRoutes(db) {
   router.use(createErpAuthMiddleware(db));
 
   router.get('/options', requireCrm(CRM_PERMISSIONS.ACTIVITIES_READ), controller.getOptions);
+  router.get('/reminders', requireCrm(CRM_PERMISSIONS.ACTIVITIES_READ), controller.reminders);
   router.get('/prospect/:id', requireCrm(CRM_PERMISSIONS.ACTIVITIES_READ), controller.forProspect);
   router.get('/opportunity/:id', requireCrm(CRM_PERMISSIONS.ACTIVITIES_READ), controller.forOpportunity);
   router.get('/customer/:id', requireCrm(CRM_PERMISSIONS.ACTIVITIES_READ), controller.forCustomer);
