@@ -2,6 +2,16 @@
 
 const { BadRequestException, HttpError, NotFoundException } = require('../middlewares/errors');
 const { CRM_PERMISSIONS } = require('../middlewares/crm-auth.middleware');
+const {
+  contactsMatch,
+  findContactMatches,
+  inTransaction,
+  normalizeEmail,
+  normalizeName,
+  normalizePhone,
+  releaseConnection,
+  withContactLocks,
+} = require('./crm-contact-identity');
 
 const MAX_ID = 2147483647;
 const PERSON_NAME_PATTERN = /^\p{L}+(?:[ '\u2019-]\p{L}+)*$/u;
@@ -40,14 +50,6 @@ function cleanPersonName(value, label) {
     throw new BadRequestException(`${label} solo debe contener letras y separadores válidos.`);
   }
   return name;
-}
-
-function normalizePhone(value) {
-  return String(value || '').replace(/[^0-9+]/g, '').replace(/^\+/, '').replace(/^591/, '');
-}
-
-function normalizeEmail(value) {
-  return String(value || '').trim().toLowerCase();
 }
 
 function onlyFields(body, allowed) {
@@ -122,36 +124,12 @@ class CrmProspectsService {
     };
   }
 
-  async findDuplicates(phone, email, excludedId = null) {
-    const normalizedPhone = normalizePhone(phone);
-    const normalizedEmail = normalizeEmail(email);
-    const prospects = await this.db.query(`
-      SELECT prospect_id, first_name, last_name, phone, email
-      FROM crm_prospects
-      WHERE (?) IS NOT NULL
-    `, [normalizedPhone || normalizedEmail]);
-    const customers = await this.db.query(`
-      SELECT id_customer, first_name, last_name, phone, email
-      FROM customers
-      WHERE phone IS NOT NULL OR email IS NOT NULL
-    `);
-    const [prospectRows] = prospects;
-    const [customerRows] = customers;
-    const matches = [];
-    for (const row of prospectRows) {
-      if (excludedId && Number(row.prospect_id) === Number(excludedId)) continue;
-      if ((normalizedPhone && normalizePhone(row.phone) === normalizedPhone) ||
-          (normalizedEmail && normalizeEmail(row.email) === normalizedEmail)) {
-        matches.push({ type: 'prospect', id: row.prospect_id, first_name: row.first_name, last_name: row.last_name, phone: row.phone, email: row.email });
-      }
-    }
-    for (const row of customerRows) {
-      if ((normalizedPhone && normalizePhone(row.phone) === normalizedPhone) ||
-          (normalizedEmail && normalizeEmail(row.email) === normalizedEmail)) {
-        matches.push({ type: 'customer', id: row.id_customer, first_name: row.first_name, last_name: row.last_name, phone: row.phone, email: row.email });
-      }
-    }
-    return matches;
+  async findDuplicates(phone, email, excludedId = null, executor = this.db) {
+    const matches = await findContactMatches(executor, phone, email, { prospectId: excludedId });
+    return [
+      ...matches.prospects.map((row) => ({ ...row, type: 'prospect', id: row.prospect_id })),
+      ...matches.customers.map((row) => ({ ...row, type: 'customer', id: row.id_customer })),
+    ];
   }
 
   async list(query = {}) {
@@ -200,9 +178,9 @@ class CrmProspectsService {
     return { items: rows, page, limit: limitRaw, total: summary.total, pages: Math.ceil(summary.total / limitRaw), summary };
   }
 
-  async getById(id) {
+  async getById(id, executor = this.db) {
     const prospectId = positiveId(id, 'El prospecto');
-    const [rows] = await this.db.query(`
+    const [rows] = await executor.query(`
       SELECT p.*, mp.plan_name, u.username AS responsible_name,
         CONCAT(c.first_name, ' ', c.last_name) AS customer_name
       FROM crm_prospects p
@@ -216,19 +194,19 @@ class CrmProspectsService {
     return rows[0];
   }
 
-  async validateRelations(planId, userId) {
+  async validateRelations(planId, userId, executor = this.db) {
     if (planId) {
-      const [rows] = await this.db.query("SELECT id_plan FROM membership_plans WHERE id_plan = ? AND status = 'ACTIVE' LIMIT 1", [planId]);
+      const [rows] = await executor.query(`SELECT id_plan FROM membership_plans WHERE id_plan = ? AND status = 'ACTIVE' LIMIT 1${executor === this.db ? '' : ' FOR UPDATE'}`, [planId]);
       if (!rows.length) throw new BadRequestException('El plan de membresía seleccionado no existe o está inactivo');
     }
     if (userId) {
-      const [rows] = await this.db.query(`
+      const [rows] = await executor.query(`
         SELECT 1 FROM users u JOIN roles r ON r.id_role = u.id_role
         JOIN erp_role_permissions rp ON rp.id_role = r.id_role
         JOIN erp_permissions p ON p.permission_code = rp.permission_code
         WHERE u.id_user = ? AND u.status = 'ACTIVE' AND r.status = 'ACTIVE'
           AND p.permission_code = 'CRM_PROSPECTS_WRITE'
-        LIMIT 1
+        LIMIT 1${executor === this.db ? '' : ' FOR UPDATE'}
       `, [userId]);
       if (!rows.length) throw new BadRequestException('El responsable no tiene permiso para gestionar prospectos');
     }
@@ -245,29 +223,29 @@ class CrmProspectsService {
     if (!SOURCES.has(body.contact_source)) throw new BadRequestException('Origen de contacto inválido');
     const planId = body.interested_plan_id == null ? null : positiveId(body.interested_plan_id, 'El plan');
     const userId = positiveId(body.assigned_user_id, 'El responsable');
-    await this.validateRelations(planId, userId);
-    const matches = await this.findDuplicates(phone, email);
-    if (matches.length) {
-      const types = [...new Set(matches.map((item) => item.type === 'customer' ? 'cliente' : 'prospecto'))].join(' y ');
-      throw new BadRequestException(`Ya existe un ${types} registrado con el teléfono o correo ingresado`);
-    }
     const conn = await this.db.getConnection();
     try {
-      await conn.beginTransaction();
-      const [result] = await conn.query(`
-        INSERT INTO crm_prospects
-          (first_name, last_name, phone, email, contact_source, interested_plan_id,
-           status, assigned_user_id, notes)
-        VALUES (?, ?, ?, ?, ?, ?, 'NEW', ?, ?)
-      `, [firstName, lastName, phone, email, body.contact_source, planId, userId, cleanText(body.notes, 'Las observaciones', 5000)]);
-      await this.audit(conn, actorId, 'PROSPECT_CREATED', result.insertId, `Prospecto creado: ${firstName} ${lastName}`);
-      await conn.commit();
-      return await this.getById(result.insertId);
+      return await withContactLocks(conn, { phone, email }, () =>
+        inTransaction(conn, async () => {
+          await this.validateRelations(planId, userId, conn);
+          const matches = await this.findDuplicates(phone, email, null, conn);
+          if (matches.length) {
+            const types = [...new Set(matches.map((item) => item.type === 'customer' ? 'cliente' : 'prospecto'))].join(' y ');
+            throw new BadRequestException(`Ya existe un ${types} registrado con el teléfono o correo ingresado`);
+          }
+          const [result] = await conn.query(`
+            INSERT INTO crm_prospects
+              (first_name, last_name, phone, email, contact_source, interested_plan_id,
+               status, assigned_user_id, notes)
+            VALUES (?, ?, ?, ?, ?, ?, 'NEW', ?, ?)
+          `, [firstName, lastName, phone, email, body.contact_source, planId, userId, cleanText(body.notes, 'Las observaciones', 5000)]);
+          await this.audit(conn, actorId, 'PROSPECT_CREATED', result.insertId, `Prospecto creado: ${firstName} ${lastName}`);
+          return this.getById(result.insertId, conn);
+        }));
     } catch (error) {
-      await conn.rollback();
       throw error;
     } finally {
-      conn.release();
+      releaseConnection(conn);
     }
   }
 
@@ -287,30 +265,54 @@ class CrmProspectsService {
     const userId = body.assigned_user_id !== undefined ? positiveId(body.assigned_user_id, 'El responsable') : current.assigned_user_id;
     const status = body.status !== undefined ? body.status : current.status;
     if (!STATUSES.has(status)) throw new BadRequestException('Estado de prospecto inválido');
+    if (status === 'DISCARDED' && current.status !== 'DISCARDED' &&
+        (current.status === 'CONVERTED' || current.customer_id != null)) {
+      throw new BadRequestException('Un prospecto convertido o vinculado a un cliente no puede descartarse');
+    }
+    if (status === 'CONVERTED' && current.status !== 'CONVERTED') {
+      throw new BadRequestException('Utiliza la opción de conversión para vincular al cliente');
+    }
     const discardReason = body.discard_reason !== undefined ? cleanText(body.discard_reason, 'El motivo de descarte', 1000) : current.discard_reason;
     if (status === 'DISCARDED' && (!discardReason || !discardReason.trim())) throw new BadRequestException('El motivo es obligatorio al descartar un prospecto');
-    await this.validateRelations(planId, userId);
-    const matches = await this.findDuplicates(phone, email, prospectId);
-    if (matches.length) throw new BadRequestException('Ya existe otro prospecto o cliente con el teléfono o correo ingresado');
     const conn = await this.db.getConnection();
     try {
-      await conn.beginTransaction();
-      await conn.query(`
-        UPDATE crm_prospects
-        SET first_name=?, last_name=?, phone=?, email=?, contact_source=?,
-            interested_plan_id=?, assigned_user_id=?, status=?, notes=?, discard_reason=?
-        WHERE prospect_id=?
-      `, [firstName, lastName, phone, email, source, planId, userId, status,
-          body.notes !== undefined ? cleanText(body.notes, 'Las observaciones', 5000) : current.notes,
-          status === 'DISCARDED' ? discardReason : null, prospectId]);
-      await this.audit(conn, actorId, 'PROSPECT_UPDATED', prospectId, `Prospecto actualizado; estado: ${status}`);
-      await conn.commit();
-      return await this.getById(prospectId);
+      return await withContactLocks(conn, [
+        { phone: current.phone, email: current.email },
+        { phone, email },
+      ], () => inTransaction(conn, async () => {
+        const [lockedRows] = await conn.query(`
+          SELECT phone, email, status, customer_id FROM crm_prospects
+          WHERE prospect_id = ? LIMIT 1 FOR UPDATE
+        `, [prospectId]);
+        if (!lockedRows.length) throw new NotFoundException('Prospecto no encontrado');
+        if (normalizePhone(lockedRows[0].phone) !== normalizePhone(current.phone) ||
+            normalizeEmail(lockedRows[0].email) !== normalizeEmail(current.email) ||
+            lockedRows[0].status !== current.status ||
+            Number(lockedRows[0].customer_id || 0) !== Number(current.customer_id || 0)) {
+          throw new HttpError(409, 'Los datos del prospecto cambiaron. Recarga la ficha e inténtalo nuevamente');
+        }
+        if (status === 'DISCARDED' && lockedRows[0].status !== 'DISCARDED' &&
+            (lockedRows[0].status === 'CONVERTED' || lockedRows[0].customer_id != null)) {
+          throw new BadRequestException('Un prospecto convertido o vinculado a un cliente no puede descartarse');
+        }
+        await this.validateRelations(planId, userId, conn);
+        const matches = await this.findDuplicates(phone, email, prospectId, conn);
+        if (matches.length) throw new BadRequestException('Ya existe otro prospecto o cliente con el teléfono o correo ingresado');
+        await conn.query(`
+          UPDATE crm_prospects
+          SET first_name=?, last_name=?, phone=?, email=?, contact_source=?,
+              interested_plan_id=?, assigned_user_id=?, status=?, notes=?, discard_reason=?
+          WHERE prospect_id=?
+        `, [firstName, lastName, phone, email, source, planId, userId, status,
+            body.notes !== undefined ? cleanText(body.notes, 'Las observaciones', 5000) : current.notes,
+            status === 'DISCARDED' ? discardReason : null, prospectId]);
+        await this.audit(conn, actorId, 'PROSPECT_UPDATED', prospectId, `Prospecto actualizado; estado: ${status}`);
+        return this.getById(prospectId, conn);
+      }));
     } catch (error) {
-      await conn.rollback();
       throw error;
     } finally {
-      conn.release();
+      releaseConnection(conn);
     }
   }
 
@@ -329,8 +331,28 @@ class CrmProspectsService {
 
   async customerMatches(id) {
     const prospect = await this.getById(id);
-    const matches = await this.findDuplicates(prospect.phone, prospect.email);
-    return matches.filter((item) => item.type === 'customer');
+    const contactMatches = await this.findDuplicates(prospect.phone, prospect.email);
+    const matches = new Map(contactMatches
+      .filter((item) => item.type === 'customer')
+      .map((item) => [Number(item.id), { ...item, match_type: 'contact' }]));
+    const [nameMatches] = await this.db.query(`
+      SELECT id_customer, first_name, last_name, phone, email
+      FROM customers
+      WHERE LOWER(TRIM(first_name)) = LOWER(?) AND LOWER(TRIM(last_name)) = LOWER(?)
+    `, [prospect.first_name, prospect.last_name]);
+    for (const customer of nameMatches) {
+      if (normalizeName(customer.first_name) === normalizeName(prospect.first_name) &&
+          normalizeName(customer.last_name) === normalizeName(prospect.last_name) &&
+          !matches.has(Number(customer.id_customer))) {
+        matches.set(Number(customer.id_customer), {
+          ...customer,
+          id: customer.id_customer,
+          type: 'customer',
+          match_type: 'name',
+        });
+      }
+    }
+    return [...matches.values()];
   }
 
   async convert(id, body, actorId) {
@@ -339,86 +361,118 @@ class CrmProspectsService {
     }
     const prospectId = positiveId(id, 'El prospecto');
     const createCustomer = body?.create_customer === true;
+    let customerId = null;
+    let newCustomer = null;
+    let customerSnapshot = null;
     if (createCustomer) {
       onlyFields(body, ['create_customer', 'first_name', 'last_name', 'phone', 'email']);
+      const firstName = cleanPersonName(body.first_name, 'El nombre');
+      const lastName = cleanPersonName(body.last_name, 'El apellido');
+      const phone = cleanText(body.phone, 'El teléfono', 20, true);
+      const email = cleanText(body.email, 'El correo electrónico', 100);
+      if (!/^.{7,20}$/.test(phone) || !/^[0-9+\-() ]+$/.test(phone)) throw new BadRequestException('El teléfono no tiene un formato válido');
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('El correo electrónico no es válido');
+      newCustomer = { first_name: firstName, last_name: lastName, phone, email };
     } else {
-      onlyFields(body, ['customer_id']);
+      onlyFields(body, ['customer_id', 'confirm_name_match']);
+      customerId = positiveId(body.customer_id, 'El cliente');
+      const [customers] = await this.db.query(`
+        SELECT id_customer, first_name, last_name, phone, email
+        FROM customers WHERE id_customer = ? LIMIT 1
+      `, [customerId]);
+      if (!customers.length) throw new NotFoundException('Cliente no encontrado');
+      customerSnapshot = customers[0];
     }
-    const customerId = createCustomer ? null : positiveId(body.customer_id, 'El cliente');
+    const prospectSnapshot = await this.getById(prospectId);
+    if (prospectSnapshot.status === 'DISCARDED') {
+      throw new HttpError(409, 'No se puede convertir un prospecto descartado');
+    }
+    if (prospectSnapshot.customer_id || prospectSnapshot.status === 'CONVERTED') {
+      throw new HttpError(409, 'El prospecto ya se encuentra vinculado o convertido');
+    }
     const conn = await this.db.getConnection();
     try {
-      await conn.beginTransaction();
-      const [prospectRows] = await conn.query(`
-        SELECT prospect_id, first_name, last_name, phone, email, status, customer_id
-        FROM crm_prospects
-        WHERE prospect_id = ? LIMIT 1 FOR UPDATE
-      `, [prospectId]);
-      if (!prospectRows.length) throw new NotFoundException('Prospecto no encontrado');
-      const prospect = prospectRows[0];
-      if (prospect.status === 'DISCARDED') throw new HttpError(409, 'No se puede convertir un prospecto descartado');
-      if (prospect.customer_id) throw new HttpError(409, 'El prospecto ya se encuentra vinculado a un cliente');
-      if (prospect.status === 'CONVERTED') throw new HttpError(409, 'El prospecto ya se encuentra convertido');
-
-      let finalCustomerId = customerId;
-      if (createCustomer) {
-        const firstName = cleanPersonName(body.first_name, 'El nombre');
-        const lastName = cleanPersonName(body.last_name, 'El apellido');
-        const phone = cleanText(body.phone, 'El teléfono', 20, true);
-        const email = cleanText(body.email, 'El correo electrónico', 100);
-        if (!/^.{7,20}$/.test(phone) || !/^[0-9+\-() ]+$/.test(phone)) throw new BadRequestException('El teléfono no tiene un formato válido');
-        if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('El correo electrónico no es válido');
-
-        const [customerRows] = await conn.query(`
-          SELECT id_customer, first_name, last_name, phone, email
-          FROM customers
-          WHERE phone IS NOT NULL OR email IS NOT NULL
-          FOR UPDATE
-        `);
-        const normalizedPhone = normalizePhone(phone);
-        const normalizedEmail = normalizeEmail(email);
-        const duplicate = customerRows.find((customer) =>
-          (normalizedPhone && normalizePhone(customer.phone) === normalizedPhone) ||
-          (normalizedEmail && normalizeEmail(customer.email) === normalizedEmail) ||
-          (String(customer.first_name).toLowerCase() === firstName.toLowerCase() &&
-           String(customer.last_name).toLowerCase() === lastName.toLowerCase())
-        );
-        if (duplicate) throw new HttpError(409, 'Ya existe un cliente registrado con datos coincidentes. Utiliza la opción Vincular cliente existente');
-
-        try {
-          const [result] = await conn.query(`
-            INSERT INTO customers
-              (first_name, last_name, phone, email, birth_date, notes)
-            VALUES (?, ?, ?, ?, NULL, NULL)
-          `, [firstName, lastName, phone, email]);
-          finalCustomerId = result.insertId;
-        } catch (error) {
-          if (error?.code === 'ER_DUP_ENTRY') {
-            throw new HttpError(409, 'Ya existe un cliente registrado con datos coincidentes. Utiliza la opción Vincular cliente existente');
+      const lockContacts = [
+        { phone: prospectSnapshot.phone, email: prospectSnapshot.email },
+        createCustomer ? newCustomer : customerSnapshot,
+      ];
+      return await withContactLocks(conn, lockContacts, () =>
+        inTransaction(conn, async () => {
+          const [prospectRows] = await conn.query(`
+            SELECT prospect_id, first_name, last_name, phone, email, status, customer_id
+            FROM crm_prospects
+            WHERE prospect_id = ? LIMIT 1 FOR UPDATE
+          `, [prospectId]);
+          if (!prospectRows.length) throw new NotFoundException('Prospecto no encontrado');
+          const prospect = prospectRows[0];
+          if (prospect.status === 'DISCARDED') throw new HttpError(409, 'No se puede convertir un prospecto descartado');
+          if (prospect.customer_id) throw new HttpError(409, 'El prospecto ya se encuentra vinculado a un cliente');
+          if (prospect.status === 'CONVERTED') throw new HttpError(409, 'El prospecto ya se encuentra convertido');
+          if (normalizePhone(prospect.phone) !== normalizePhone(prospectSnapshot.phone) ||
+              normalizeEmail(prospect.email) !== normalizeEmail(prospectSnapshot.email) ||
+              normalizeName(prospect.first_name) !== normalizeName(prospectSnapshot.first_name) ||
+              normalizeName(prospect.last_name) !== normalizeName(prospectSnapshot.last_name)) {
+            throw new HttpError(409, 'Los datos del prospecto cambiaron. Recarga la ficha e inténtalo nuevamente');
           }
-          throw error;
-        }
-      } else {
-        const [customers] = await conn.query('SELECT id_customer, first_name, last_name, phone, email FROM customers WHERE id_customer = ? LIMIT 1 FOR UPDATE', [finalCustomerId]);
-        if (!customers.length) throw new NotFoundException('Cliente no encontrado');
-        const customer = customers[0];
-        const phoneMatch = normalizePhone(customer.phone) === normalizePhone(prospect.phone);
-        const emailMatch = normalizeEmail(customer.email) && normalizeEmail(customer.email) === normalizeEmail(prospect.email);
-        if (!phoneMatch && !emailMatch) throw new HttpError(409, 'Los datos de contacto del cliente no coinciden con el prospecto');
-        const [linked] = await conn.query('SELECT prospect_id FROM crm_prospects WHERE customer_id = ? AND prospect_id <> ? LIMIT 1 FOR UPDATE', [finalCustomerId, prospectId]);
-        if (linked.length) throw new HttpError(409, 'El cliente ya está vinculado a otro prospecto');
-      }
 
-      await conn.query("UPDATE crm_prospects SET customer_id = ?, status = 'CONVERTED', discard_reason = NULL WHERE prospect_id = ?", [finalCustomerId, prospectId]);
-      await this.audit(conn, actorId, 'PROSPECT_CONVERTED', prospectId, createCustomer
-        ? `Cliente nuevo #${finalCustomerId} creado y vinculado al prospecto`
-        : `Prospecto vinculado al cliente #${finalCustomerId}`);
-      await conn.commit();
-      return await this.getById(prospectId);
+          let finalCustomerId = customerId;
+          if (createCustomer) {
+            const matches = await findContactMatches(conn, newCustomer.phone, newCustomer.email, { prospectId });
+            if (matches.customers.length || matches.prospects.length) {
+              throw new HttpError(409, 'Ya existe un cliente o prospecto con el teléfono o correo ingresado. Revisa las coincidencias antes de continuar');
+            }
+            const [result] = await conn.query(`
+              INSERT INTO customers
+                (first_name, last_name, phone, email, birth_date, notes)
+              VALUES (?, ?, ?, ?, NULL, NULL)
+            `, [newCustomer.first_name, newCustomer.last_name, newCustomer.phone, newCustomer.email]);
+            finalCustomerId = result.insertId;
+          } else {
+            const [customers] = await conn.query(`
+              SELECT id_customer, first_name, last_name, phone, email
+              FROM customers WHERE id_customer = ? LIMIT 1 FOR UPDATE
+            `, [customerId]);
+            if (!customers.length) throw new NotFoundException('Cliente no encontrado');
+            const customer = customers[0];
+            if (customer.phone !== customerSnapshot.phone || customer.email !== customerSnapshot.email) {
+              throw new HttpError(409, 'Los datos del cliente cambiaron. Recarga las coincidencias e inténtalo nuevamente');
+            }
+            const contactMatch = contactsMatch(customer, prospect);
+            const nameMatch = normalizeName(customer.first_name) === normalizeName(prospect.first_name) &&
+              normalizeName(customer.last_name) === normalizeName(prospect.last_name);
+            if (!contactMatch && !nameMatch) {
+              throw new HttpError(409, 'Los datos de contacto y el nombre del cliente no coinciden con el prospecto');
+            }
+            if (!contactMatch && body.confirm_name_match !== true) {
+              throw new HttpError(409, 'Confirma expresamente que el cliente con nombre coincidente es la persona correcta');
+            }
+            const duplicates = await findContactMatches(conn, prospect.phone, prospect.email, {
+              prospectId,
+              customerId,
+            });
+            if (duplicates.customers.length || duplicates.prospects.length) {
+              throw new HttpError(409, 'El teléfono o correo coincide con otro registro. Revisa los datos antes de vincular');
+            }
+            const [linked] = await conn.query(`
+              SELECT prospect_id FROM crm_prospects
+              WHERE customer_id = ? AND prospect_id <> ? LIMIT 1 FOR UPDATE
+            `, [customerId, prospectId]);
+            if (linked.length) throw new HttpError(409, 'El cliente ya está vinculado a otro prospecto');
+          }
+
+          await conn.query("UPDATE crm_prospects SET customer_id = ?, status = 'CONVERTED', discard_reason = NULL WHERE prospect_id = ?", [finalCustomerId, prospectId]);
+          await this.audit(conn, actorId, 'PROSPECT_CONVERTED', prospectId, createCustomer
+            ? `Cliente nuevo #${finalCustomerId} creado y vinculado al prospecto`
+            : `Prospecto vinculado al cliente #${finalCustomerId}`);
+          return this.getById(prospectId, conn);
+        }));
     } catch (error) {
-      await conn.rollback();
+      if (error?.code === 'ER_DUP_ENTRY') {
+        throw new HttpError(409, 'Ya existe un registro con el teléfono o correo ingresado');
+      }
       throw error;
     } finally {
-      conn.release();
+      releaseConnection(conn);
     }
   }
 }

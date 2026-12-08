@@ -104,3 +104,4 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+ .crm-op-warning{margin:0 0 15px;padding:12px 15px;border:1px solid #8a6428;border-radius:8px;background:#3a2a12;color:#ffe0a3;font-size:13px}

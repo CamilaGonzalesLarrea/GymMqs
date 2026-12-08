@@ -171,6 +171,9 @@ export default function CrmProspects() {
       errors.email = 'Ingresa un correo electrónico válido.';
     }
     if (!validId(form.assigned_user_id)) errors.assigned_user_id = 'Selecciona un responsable.';
+    if (modal.item?.status === 'CONVERTED' && form.status === 'DISCARDED') {
+      errors.status = 'Un prospecto convertido o vinculado a un cliente no puede descartarse.';
+    }
     if (form.status === 'DISCARDED' && !form.discard_reason.trim()) {
       errors.discard_reason = 'El motivo de descarte es obligatorio.';
     }
@@ -253,11 +256,14 @@ export default function CrmProspects() {
     }
   }
 
-  async function convertCustomer(customerId) {
+  async function convertCustomer(customerId, confirmNameMatch = false) {
     if (saving) return;
     setSaving(true); setModalError('');
     try {
-      await erpRequest(`${ROOT}/${modal.item.prospect_id}/convert`, { method: 'POST', body: { customer_id: customerId } });
+      await erpRequest(`${ROOT}/${modal.item.prospect_id}/convert`, {
+        method: 'POST',
+        body: { customer_id: customerId, ...(confirmNameMatch ? { confirm_name_match: true } : {}) },
+      });
       setSuccess('Prospecto vinculado correctamente con el cliente.');
       setModal(null); await load();
     } catch (caught) { setModalError(errorMessage(caught)); }
@@ -377,7 +383,7 @@ export default function CrmProspects() {
                     <button className="crm-link" type="button" onClick={() => openDetail(item, 'detail')}>Ver</button>
                     {permissions.canWrite && <button className="crm-link" type="button" onClick={() => openDetail(item, 'edit')}>Editar</button>}
                     {permissions.canWrite && !['CONVERTED', 'DISCARDED'].includes(item.status) && <button className="crm-link" type="button" onClick={() => openDetail(item, 'discard')}>Descartar</button>}
-                    {permissions.canConvert && item.status !== 'CONVERTED' && <button className="crm-link" type="button" onClick={() => openDetail(item, 'convert')}>Vincular</button>}
+                    {permissions.canConvert && !['CONVERTED', 'DISCARDED'].includes(item.status) && <button className="crm-link" type="button" onClick={() => openDetail(item, 'convert')}>Vincular</button>}
                     <button className="crm-link" type="button" onClick={() => openDetail(item, 'history')}>Historial</button>
                   </div></td>
                 </tr>
@@ -445,7 +451,7 @@ export default function CrmProspects() {
                 <select id="crm-responsible" value={form.assigned_user_id} aria-invalid={Boolean(formErrors.assigned_user_id)} aria-describedby={formErrors.assigned_user_id ? 'crm-responsible-error' : undefined} onChange={(e) => updateForm('assigned_user_id', e.target.value)}><option value="">Seleccionar responsable</option>{options.responsible_users.map((user) => <option key={user.id_user} value={user.id_user}>{user.username}</option>)}</select>
                 {formErrors.assigned_user_id && <span className="crm-field-error" id="crm-responsible-error" role="alert">{formErrors.assigned_user_id}</span>}
               </div>
-              {modal.type === 'edit' && <div className="crm-field"><label htmlFor="crm-status">Estado</label><select id="crm-status" value={form.status} onChange={(e) => updateForm('status', e.target.value)}>{Object.entries(STATUS_LABELS).map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select></div>}
+              {modal.type === 'edit' && <div className="crm-field"><label htmlFor="crm-status">Estado</label><select id="crm-status" value={form.status} onChange={(e) => updateForm('status', e.target.value)}>{Object.entries(STATUS_LABELS).map(([value,label]) => <option key={value} value={value} disabled={(modal.item.status === 'CONVERTED' && value === 'DISCARDED') || (modal.item.status !== 'CONVERTED' && value === 'CONVERTED')}>{label}</option>)}</select>{formErrors.status && <span className="crm-field-error" role="alert">{formErrors.status}</span>}</div>}
               {form.status === 'DISCARDED' && <div className="crm-field crm-field-full">
                 <label htmlFor="crm-discard-reason">Motivo de descarte *</label>
                 <textarea id="crm-discard-reason" value={form.discard_reason} maxLength={1000} aria-invalid={Boolean(formErrors.discard_reason)} aria-describedby={formErrors.discard_reason ? 'crm-discard-reason-error' : undefined} onChange={(e) => updateForm('discard_reason', e.target.value)} />
@@ -498,12 +504,18 @@ export default function CrmProspects() {
                 {conversionView === 'existing' && (
                   <div>
                     {matches.length ? <>
-                      <p>Selecciona el cliente existente que coincida con el prospecto.</p>
+                      <p>Revisa los datos de contacto y selecciona el cliente correcto.</p>
                       {matches.map((customer) => <div className="crm-match" key={customer.id}>
-                        <span><strong>{customer.first_name} {customer.last_name}</strong><br />{customer.phone}{customer.email ? ` - ${customer.email}` : ''}</span>
-                        <button className="crm-primary" type="button" disabled={saving} onClick={() => convertCustomer(customer.id)}>Vincular</button>
+                        <span><strong>{customer.first_name} {customer.last_name}</strong><br />{customer.phone || 'Sin teléfono'}{customer.email ? ` - ${customer.email}` : ''}<br />
+                          {customer.match_type === 'name' && <small>Coincidencia solo por nombre. Confirma la identidad antes de vincular.</small>}
+                        </span>
+                        <button className="crm-primary" type="button" disabled={saving} onClick={() => {
+                          const nameMatch = customer.match_type === 'name';
+                          if (nameMatch && !window.confirm(`¿Confirmas que ${customer.first_name} ${customer.last_name} (${customer.phone || 'sin teléfono'}${customer.email ? `, ${customer.email}` : ''}) es la misma persona que el prospecto?`)) return;
+                          convertCustomer(customer.id, nameMatch);
+                        }}>Vincular</button>
                       </div>)}
-                    </> : <div className="crm-empty">No se encontraron clientes con coincidencias verificables de teléfono o correo.</div>}
+                    </> : <div className="crm-empty">No se encontraron clientes con coincidencias de nombre, teléfono o correo.</div>}
                     <div className="crm-modal-footer">
                       <button className="crm-secondary" type="button" onClick={() => setConversionView('choose')}>Volver a las opciones</button>
                     </div>

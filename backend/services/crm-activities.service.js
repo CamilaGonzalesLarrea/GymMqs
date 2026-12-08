@@ -2,6 +2,11 @@
 
 const { BadRequestException, HttpError, NotFoundException } = require('../middlewares/errors');
 const { CRM_PERMISSIONS } = require('../middlewares/crm-auth.middleware');
+const {
+  inTransaction,
+  releaseConnection,
+  withAdvisoryLocks,
+} = require('./crm-contact-identity');
 
 const MAX_ID = 2147483647;
 const TYPES = new Set(['CALL', 'VISIT', 'MESSAGE', 'TASK', 'WHATSAPP', 'EMAIL', 'GYM_VISIT', 'FOLLOW_UP', 'OTHER']);
@@ -67,9 +72,22 @@ function parseBoliviaDate(value, label) {
   const [date, time] = normalized.split(' ');
   const [y, m, d] = date.split('-').map(Number);
   const [hour, minute] = time.split(':').map(Number);
-  const candidate = new Date(Date.UTC(y, m - 1, d, hour + 4, minute, 0));
-  if (candidate.getUTCFullYear() !== y || candidate.getUTCMonth() !== m - 1 || candidate.getUTCDate() !== d ||
-      hour > 23 || minute > 59) throw new BadRequestException(`${label} debe usar una fecha y hora válidas`);
+  const localDate = new Date(Date.UTC(y, m - 1, d));
+  if (
+    y < 1000 ||
+    y > 9999 ||
+    localDate.getUTCFullYear() !== y ||
+    localDate.getUTCMonth() !== m - 1 ||
+    localDate.getUTCDate() !== d ||
+    hour > 23 ||
+    minute > 59
+  ) {
+    throw new BadRequestException(`${label} debe usar una fecha y hora válidas`);
+  }
+  const utcTimestamp = Date.UTC(y, m - 1, d, hour + 4, minute, 0);
+  if (boliviaPartsAt(utcTimestamp) !== `${date} ${time}:00`) {
+    throw new BadRequestException(`${label} debe usar una fecha y hora válidas`);
+  }
   return `${date} ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00`;
 }
 
@@ -111,7 +129,7 @@ class CrmActivitiesService {
     const [opportunities] = await this.db.query(`
       SELECT o.opportunity_id, o.prospect_id, o.stage, CONCAT(p.first_name, ' ', p.last_name) AS prospect_name
       FROM crm_opportunities o JOIN crm_prospects p ON p.prospect_id = o.prospect_id
-      WHERE o.stage NOT IN ('WON', 'LOST') ORDER BY o.opportunity_id DESC
+      WHERE o.stage <> 'LOST' AND p.status <> 'DISCARDED' ORDER BY o.opportunity_id DESC
     `);
     const [users] = await this.db.query(`
       SELECT DISTINCT u.id_user, u.username
@@ -137,15 +155,19 @@ class CrmActivitiesService {
     };
   }
 
-  async validateRelations(prospectId, opportunityId, userId) {
-    const [prospects] = await this.db.query('SELECT prospect_id, status FROM crm_prospects WHERE prospect_id = ? LIMIT 1', [prospectId]);
+  async validateRelations(prospectId, opportunityId, userId, executor = this.db) {
+    const [prospects] = await executor.query(`SELECT prospect_id, status FROM crm_prospects WHERE prospect_id = ? LIMIT 1${executor === this.db ? '' : ' FOR UPDATE'}`, [prospectId]);
     if (!prospects.length) throw new BadRequestException('El prospecto seleccionado no existe');
     if (prospects[0].status === 'DISCARDED') throw new BadRequestException('No puedes programar una actividad para un prospecto descartado');
     if (opportunityId) {
-      const [opportunities] = await this.db.query('SELECT opportunity_id FROM crm_opportunities WHERE opportunity_id = ? AND prospect_id = ? LIMIT 1', [opportunityId, prospectId]);
+      const [opportunities] = await executor.query(`
+        SELECT opportunity_id, stage FROM crm_opportunities
+        WHERE opportunity_id = ? AND prospect_id = ? LIMIT 1${executor === this.db ? '' : ' FOR UPDATE'}
+      `, [opportunityId, prospectId]);
       if (!opportunities.length) throw new BadRequestException('La oportunidad seleccionada no pertenece al prospecto');
+      if (opportunities[0].stage === 'LOST') throw new BadRequestException('No se pueden programar actividades en una oportunidad perdida');
     }
-    const [users] = await this.db.query(`
+    const [users] = await executor.query(`
       SELECT 1 FROM users u JOIN roles r ON r.id_role = u.id_role
       JOIN erp_role_permissions rp ON rp.id_role = r.id_role
       JOIN erp_permissions p ON p.permission_code = rp.permission_code
@@ -262,8 +284,8 @@ class CrmActivitiesService {
     return { today, next24h, overdue };
   }
 
-  async getById(id) {
-    const [rows] = await this.db.query(`
+  async getById(id, executor = this.db) {
+    const [rows] = await executor.query(`
       SELECT a.*, CONCAT(p.first_name, ' ', p.last_name) AS prospect_name,
              u.username AS responsible_name, cu.username AS completed_by_name
       FROM crm_activities a
@@ -274,6 +296,17 @@ class CrmActivitiesService {
     `, [positiveId(id, 'La actividad')]);
     if (!rows.length) throw new NotFoundException('Actividad no encontrada');
     return rows[0];
+  }
+
+  async assertNoPendingDuplicate(executor, prospectId, activityType, scheduledAt, userId, excludedActivityId = null) {
+    const [duplicates] = await executor.query(`
+      SELECT activity_id FROM crm_activities
+      WHERE prospect_id = ? AND activity_type = ? AND scheduled_at = ?
+        AND assigned_user_id = ? AND status = 'PENDING'
+        AND (? IS NULL OR activity_id <> ?)
+      LIMIT 1
+    `, [prospectId, activityType, scheduledAt, userId, excludedActivityId, excludedActivityId]);
+    if (duplicates.length) throw new HttpError(409, 'Ya existe una actividad pendiente programada con esos datos');
   }
 
   async create(body, actorId) {
@@ -287,35 +320,30 @@ class CrmActivitiesService {
     const scheduledAt = parseBoliviaDate(body.scheduled_at, 'La fecha y hora');
     if (isPast(scheduledAt)) throw new BadRequestException('No puedes programar una actividad con fecha y hora pasadas');
     const notes = text(body.notes, 'Las observaciones', 5000);
-    await this.validateRelations(prospectId, opportunityId, userId);
-    const [duplicates] = await this.db.query(`
-      SELECT activity_id FROM crm_activities
-      WHERE prospect_id = ? AND activity_type = ? AND scheduled_at = ? AND assigned_user_id = ? AND status = 'PENDING'
-      LIMIT 1
-    `, [prospectId, body.activity_type, scheduledAt, userId]);
-    if (duplicates.length) throw new HttpError(409, 'Ya existe una actividad programada con esos datos');
-
     const conn = await this.db.getConnection();
     try {
-      await conn.beginTransaction();
-      const [result] = await conn.query(`
-        INSERT INTO crm_activities
-          (prospect_id, opportunity_id, subject, activity_type, scheduled_at, assigned_user_id, status, notes)
-        VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?)
-      `, [prospectId, opportunityId, subject, body.activity_type, scheduledAt, userId, notes]);
-      await conn.query(`
-        INSERT INTO crm_activity_history
-          (activity_id, action_type, new_date, previous_status, new_status,
-           previous_assigned_user_id, new_assigned_user_id, new_subject, reason, changed_by)
-        VALUES (?, 'CREATED', ?, NULL, 'PENDING', NULL, ?, ?, 'Actividad creada', ?)
-      `, [result.insertId, scheduledAt, userId, subject, actorId]);
-      await conn.commit();
-      return await this.getById(result.insertId);
+      return await withAdvisoryLocks(conn, [
+        `activity:${prospectId}:${body.activity_type}:${scheduledAt}:${userId}`,
+      ], () => inTransaction(conn, async () => {
+        await this.validateRelations(prospectId, opportunityId, userId, conn);
+        await this.assertNoPendingDuplicate(conn, prospectId, body.activity_type, scheduledAt, userId);
+        const [result] = await conn.query(`
+          INSERT INTO crm_activities
+            (prospect_id, opportunity_id, subject, activity_type, scheduled_at, assigned_user_id, status, notes)
+          VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?)
+        `, [prospectId, opportunityId, subject, body.activity_type, scheduledAt, userId, notes]);
+        await conn.query(`
+          INSERT INTO crm_activity_history
+            (activity_id, action_type, new_date, previous_status, new_status,
+             previous_assigned_user_id, new_assigned_user_id, new_subject, reason, changed_by)
+          VALUES (?, 'CREATED', ?, NULL, 'PENDING', NULL, ?, ?, 'Actividad creada', ?)
+        `, [result.insertId, scheduledAt, userId, subject, actorId]);
+        return this.getById(result.insertId, conn);
+      }));
     } catch (error) {
-      await conn.rollback();
       throw error;
     } finally {
-      conn.release();
+      releaseConnection(conn);
     }
   }
 
@@ -332,28 +360,27 @@ class CrmActivitiesService {
     if (completedAt > boliviaNowParts()) throw new BadRequestException('La fecha y hora de realización no puede estar en el futuro');
     const conn = await this.db.getConnection();
     try {
-      await conn.beginTransaction();
-      const [rows] = await conn.query('SELECT * FROM crm_activities WHERE activity_id = ? LIMIT 1 FOR UPDATE', [positiveId(id, 'La actividad')]);
-      if (!rows.length) throw new NotFoundException('Actividad no encontrada');
-      const activity = rows[0];
-      if (activity.status !== 'PENDING') throw new HttpError(409, 'Solo se puede completar una actividad pendiente o vencida');
-      await conn.query(`
-        UPDATE crm_activities
-        SET status = 'COMPLETED', result = ?, result_detail = ?, notes = ?, completed_at = ?, completed_by = ?, updated_at = NOW()
-        WHERE activity_id = ?
-      `, [body.result, detail, notes, completedAt, actorId, activity.activity_id]);
-      await conn.query(`
-        INSERT INTO crm_activity_history
-          (activity_id, action_type, previous_status, new_status, previous_result, new_result, reason, changed_by)
-        VALUES (?, 'COMPLETED', 'PENDING', 'COMPLETED', ?, ?, 'Finalización registrada', ?)
-      `, [activity.activity_id, activity.result, body.result, actorId]);
-      await conn.commit();
-      return await this.getById(activity.activity_id);
+      return await inTransaction(conn, async () => {
+        const [rows] = await conn.query('SELECT * FROM crm_activities WHERE activity_id = ? LIMIT 1 FOR UPDATE', [positiveId(id, 'La actividad')]);
+        if (!rows.length) throw new NotFoundException('Actividad no encontrada');
+        const activity = rows[0];
+        if (activity.status !== 'PENDING') throw new HttpError(409, 'Solo se puede completar una actividad pendiente o vencida');
+        await conn.query(`
+          UPDATE crm_activities
+          SET status = 'COMPLETED', result = ?, result_detail = ?, notes = ?, completed_at = ?, completed_by = ?, updated_at = NOW()
+          WHERE activity_id = ?
+        `, [body.result, detail, notes, completedAt, actorId, activity.activity_id]);
+        await conn.query(`
+          INSERT INTO crm_activity_history
+            (activity_id, action_type, previous_status, new_status, previous_result, new_result, reason, changed_by)
+          VALUES (?, 'COMPLETED', 'PENDING', 'COMPLETED', ?, ?, 'Finalización registrada', ?)
+        `, [activity.activity_id, activity.result, body.result, actorId]);
+        return this.getById(activity.activity_id, conn);
+      });
     } catch (error) {
-      await conn.rollback();
       throw error;
     } finally {
-      conn.release();
+      releaseConnection(conn);
     }
   }
 
@@ -365,24 +392,23 @@ class CrmActivitiesService {
     if (isPast(scheduledAt)) throw new BadRequestException('No puedes reprogramar una actividad con fecha y hora pasadas');
     const conn = await this.db.getConnection();
     try {
-      await conn.beginTransaction();
-      const [rows] = await conn.query('SELECT * FROM crm_activities WHERE activity_id = ? LIMIT 1 FOR UPDATE', [positiveId(id, 'La actividad')]);
-      if (!rows.length) throw new NotFoundException('Actividad no encontrada');
-      const activity = rows[0];
-      if (['COMPLETED', 'CANCELLED'].includes(activity.status)) throw new HttpError(409, 'No se puede reprogramar una actividad completada o cancelada');
-      await conn.query("UPDATE crm_activities SET scheduled_at = ?, status = 'PENDING', updated_at = NOW() WHERE activity_id = ?", [scheduledAt, activity.activity_id]);
-      await conn.query(`
-        INSERT INTO crm_activity_history
-          (activity_id, action_type, previous_date, new_date, previous_status, new_status, reason, changed_by)
-        VALUES (?, 'RESCHEDULED', ?, ?, 'PENDING', 'PENDING', ?, ?)
-      `, [activity.activity_id, activity.scheduled_at, scheduledAt, reason, actorId]);
-      await conn.commit();
-      return await this.getById(activity.activity_id);
+      return await inTransaction(conn, async () => {
+        const [rows] = await conn.query('SELECT * FROM crm_activities WHERE activity_id = ? LIMIT 1 FOR UPDATE', [positiveId(id, 'La actividad')]);
+        if (!rows.length) throw new NotFoundException('Actividad no encontrada');
+        const activity = rows[0];
+        if (['COMPLETED', 'CANCELLED'].includes(activity.status)) throw new HttpError(409, 'No se puede reprogramar una actividad completada o cancelada');
+        await conn.query("UPDATE crm_activities SET scheduled_at = ?, status = 'PENDING', updated_at = NOW() WHERE activity_id = ?", [scheduledAt, activity.activity_id]);
+        await conn.query(`
+          INSERT INTO crm_activity_history
+            (activity_id, action_type, previous_date, new_date, previous_status, new_status, reason, changed_by)
+          VALUES (?, 'RESCHEDULED', ?, ?, 'PENDING', 'PENDING', ?, ?)
+        `, [activity.activity_id, activity.scheduled_at, scheduledAt, reason, actorId]);
+        return this.getById(activity.activity_id, conn);
+      });
     } catch (error) {
-      await conn.rollback();
       throw error;
     } finally {
-      conn.release();
+      releaseConnection(conn);
     }
   }
 
@@ -392,24 +418,23 @@ class CrmActivitiesService {
     const reason = text(body.reason, 'El motivo', 1000, true);
     const conn = await this.db.getConnection();
     try {
-      await conn.beginTransaction();
-      const [rows] = await conn.query('SELECT * FROM crm_activities WHERE activity_id = ? LIMIT 1 FOR UPDATE', [positiveId(id, 'La actividad')]);
-      if (!rows.length) throw new NotFoundException('Actividad no encontrada');
-      const activity = rows[0];
-      if (['COMPLETED', 'CANCELLED'].includes(activity.status)) throw new HttpError(409, 'No se puede cancelar una actividad completada o cancelada');
-      await conn.query("UPDATE crm_activities SET status = 'CANCELLED', cancellation_reason = ?, updated_at = NOW() WHERE activity_id = ?", [reason, activity.activity_id]);
-      await conn.query(`
-        INSERT INTO crm_activity_history
-          (activity_id, action_type, previous_status, new_status, reason, changed_by)
-        VALUES (?, 'CANCELLED', 'PENDING', 'CANCELLED', ?, ?)
-      `, [activity.activity_id, reason, actorId]);
-      await conn.commit();
-      return await this.getById(activity.activity_id);
+      return await inTransaction(conn, async () => {
+        const [rows] = await conn.query('SELECT * FROM crm_activities WHERE activity_id = ? LIMIT 1 FOR UPDATE', [positiveId(id, 'La actividad')]);
+        if (!rows.length) throw new NotFoundException('Actividad no encontrada');
+        const activity = rows[0];
+        if (['COMPLETED', 'CANCELLED'].includes(activity.status)) throw new HttpError(409, 'No se puede cancelar una actividad completada o cancelada');
+        await conn.query("UPDATE crm_activities SET status = 'CANCELLED', cancellation_reason = ?, updated_at = NOW() WHERE activity_id = ?", [reason, activity.activity_id]);
+        await conn.query(`
+          INSERT INTO crm_activity_history
+            (activity_id, action_type, previous_status, new_status, reason, changed_by)
+          VALUES (?, 'CANCELLED', 'PENDING', 'CANCELLED', ?, ?)
+        `, [activity.activity_id, reason, actorId]);
+        return this.getById(activity.activity_id, conn);
+      });
     } catch (error) {
-      await conn.rollback();
       throw error;
     } finally {
-      conn.release();
+      releaseConnection(conn);
     }
   }
 
@@ -419,40 +444,44 @@ class CrmActivitiesService {
     const activityId = positiveId(id, 'La actividad');
     const conn = await this.db.getConnection();
     try {
-      await conn.beginTransaction();
-      const [rows] = await conn.query('SELECT * FROM crm_activities WHERE activity_id = ? LIMIT 1 FOR UPDATE', [activityId]);
-      if (!rows.length) throw new NotFoundException('Actividad no encontrada');
-      const current = rows[0];
-      if (current.status !== 'PENDING') throw new HttpError(409, 'Solo se pueden editar actividades pendientes');
-      const activityType = body.activity_type !== undefined ? body.activity_type : current.activity_type;
-      if (!TYPES.has(activityType)) throw new BadRequestException('Tipo de actividad inválido');
-      const subject = body.subject !== undefined ? text(body.subject, 'El asunto', 255, true) : current.subject;
-      const scheduledAt = body.scheduled_at !== undefined ? parseBoliviaDate(body.scheduled_at, 'La fecha y hora') : current.scheduled_at;
-      if (isPast(scheduledAt)) throw new BadRequestException('No puedes programar una actividad con fecha y hora pasadas');
-      const userId = body.assigned_user_id !== undefined ? positiveId(body.assigned_user_id, 'El responsable') : current.assigned_user_id;
-      const opportunityId = body.opportunity_id !== undefined
-        ? (body.opportunity_id == null || body.opportunity_id === '' ? null : positiveId(body.opportunity_id, 'La oportunidad'))
-        : current.opportunity_id;
-      const notes = body.notes !== undefined ? text(body.notes, 'Las observaciones', 5000) : current.notes;
-      await this.validateRelations(current.prospect_id, opportunityId, userId);
-      await conn.query(`
-        UPDATE crm_activities
-        SET activity_type = ?, subject = ?, scheduled_at = ?, assigned_user_id = ?, opportunity_id = ?, notes = ?, updated_at = NOW()
-        WHERE activity_id = ?
-      `, [activityType, subject, scheduledAt, userId, opportunityId, notes, activityId]);
-      await conn.query(`
-        INSERT INTO crm_activity_history
-          (activity_id, action_type, previous_date, new_date, previous_assigned_user_id, new_assigned_user_id,
-           previous_subject, new_subject, reason, changed_by)
-        VALUES (?, 'UPDATED', ?, ?, ?, ?, ?, ?, 'Edición de campos permitidos', ?)
-      `, [activityId, current.scheduled_at, scheduledAt, current.assigned_user_id, userId, current.subject, subject, actorId]);
-      await conn.commit();
-      return await this.getById(activityId);
+      return await inTransaction(conn, async () => {
+        const [rows] = await conn.query('SELECT * FROM crm_activities WHERE activity_id = ? LIMIT 1 FOR UPDATE', [activityId]);
+        if (!rows.length) throw new NotFoundException('Actividad no encontrada');
+        const current = rows[0];
+        if (current.status !== 'PENDING') throw new HttpError(409, 'Solo se pueden editar actividades pendientes');
+        const activityType = body.activity_type !== undefined ? body.activity_type : current.activity_type;
+        if (!TYPES.has(activityType)) throw new BadRequestException('Tipo de actividad inválido');
+        const subject = body.subject !== undefined ? text(body.subject, 'El asunto', 255, true) : current.subject;
+        const scheduledAt = body.scheduled_at !== undefined ? parseBoliviaDate(body.scheduled_at, 'La fecha y hora') : current.scheduled_at;
+        if (isPast(scheduledAt)) throw new BadRequestException('No puedes programar una actividad con fecha y hora pasadas');
+        const userId = body.assigned_user_id !== undefined ? positiveId(body.assigned_user_id, 'El responsable') : current.assigned_user_id;
+        const opportunityId = body.opportunity_id !== undefined
+          ? (body.opportunity_id == null || body.opportunity_id === '' ? null : positiveId(body.opportunity_id, 'La oportunidad'))
+          : current.opportunity_id;
+        const notes = body.notes !== undefined ? text(body.notes, 'Las observaciones', 5000) : current.notes;
+        return withAdvisoryLocks(conn, [
+          `activity:${current.prospect_id}:${activityType}:${scheduledAt}:${userId}`,
+        ], async () => {
+          await this.validateRelations(current.prospect_id, opportunityId, userId, conn);
+          await this.assertNoPendingDuplicate(conn, current.prospect_id, activityType, scheduledAt, userId, activityId);
+          await conn.query(`
+            UPDATE crm_activities
+            SET activity_type = ?, subject = ?, scheduled_at = ?, assigned_user_id = ?, opportunity_id = ?, notes = ?, updated_at = NOW()
+            WHERE activity_id = ?
+          `, [activityType, subject, scheduledAt, userId, opportunityId, notes, activityId]);
+          await conn.query(`
+            INSERT INTO crm_activity_history
+              (activity_id, action_type, previous_date, new_date, previous_assigned_user_id, new_assigned_user_id,
+               previous_subject, new_subject, reason, changed_by)
+            VALUES (?, 'UPDATED', ?, ?, ?, ?, ?, ?, 'Edición de campos permitidos', ?)
+          `, [activityId, current.scheduled_at, scheduledAt, current.assigned_user_id, userId, current.subject, subject, actorId]);
+          return this.getById(activityId, conn);
+        });
+      });
     } catch (error) {
-      await conn.rollback();
       throw error;
     } finally {
-      conn.release();
+      releaseConnection(conn);
     }
   }
 
@@ -462,36 +491,40 @@ class CrmActivitiesService {
     const activityId = positiveId(id, 'La actividad');
     const conn = await this.db.getConnection();
     try {
-      await conn.beginTransaction();
-      const [rows] = await conn.query('SELECT * FROM crm_activities WHERE activity_id = ? LIMIT 1 FOR UPDATE', [activityId]);
-      if (!rows.length) throw new NotFoundException('Actividad no encontrada');
-      const previous = rows[0];
-      if (previous.status !== 'COMPLETED') throw new HttpError(409, 'Solo se puede crear seguimiento después de completar una actividad');
-      if (!TYPES.has(body.activity_type)) throw new BadRequestException('Tipo de actividad inválido');
-      const subject = text(body.subject, 'El asunto', 255, true);
-      const scheduledAt = parseBoliviaDate(body.scheduled_at, 'La fecha y hora');
-      if (isPast(scheduledAt)) throw new BadRequestException('No puedes programar una actividad con fecha y hora pasadas');
-      const userId = positiveId(body.assigned_user_id, 'El responsable');
-      const notes = text(body.notes, 'Las observaciones', 5000);
-      await this.validateRelations(previous.prospect_id, previous.opportunity_id, userId);
-      const [result] = await conn.query(`
-        INSERT INTO crm_activities
-          (prospect_id, opportunity_id, subject, activity_type, scheduled_at, assigned_user_id, status, notes, previous_activity_id)
-        VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)
-      `, [previous.prospect_id, previous.opportunity_id, subject, body.activity_type, scheduledAt, userId, notes, activityId]);
-      await conn.query(`
-        INSERT INTO crm_activity_history
-          (activity_id, action_type, new_date, new_status, new_assigned_user_id, new_subject,
-           reason, changed_by, follow_up_activity_id)
-        VALUES (?, 'CREATED', ?, 'PENDING', ?, ?, 'Actividad de seguimiento creada', ?, ?)
-      `, [result.insertId, scheduledAt, userId, subject, actorId, result.insertId]);
-      await conn.commit();
-      return await this.getById(result.insertId);
+      return await inTransaction(conn, async () => {
+        const [rows] = await conn.query('SELECT * FROM crm_activities WHERE activity_id = ? LIMIT 1 FOR UPDATE', [activityId]);
+        if (!rows.length) throw new NotFoundException('Actividad no encontrada');
+        const previous = rows[0];
+        if (previous.status !== 'COMPLETED') throw new HttpError(409, 'Solo se puede crear seguimiento después de completar una actividad');
+        if (!TYPES.has(body.activity_type)) throw new BadRequestException('Tipo de actividad inválido');
+        const subject = text(body.subject, 'El asunto', 255, true);
+        const scheduledAt = parseBoliviaDate(body.scheduled_at, 'La fecha y hora');
+        if (isPast(scheduledAt)) throw new BadRequestException('No puedes programar una actividad con fecha y hora pasadas');
+        const userId = positiveId(body.assigned_user_id, 'El responsable');
+        const notes = text(body.notes, 'Las observaciones', 5000);
+        return withAdvisoryLocks(conn, [
+          `activity:${previous.prospect_id}:${body.activity_type}:${scheduledAt}:${userId}`,
+        ], async () => {
+          await this.validateRelations(previous.prospect_id, previous.opportunity_id, userId, conn);
+          await this.assertNoPendingDuplicate(conn, previous.prospect_id, body.activity_type, scheduledAt, userId);
+          const [result] = await conn.query(`
+            INSERT INTO crm_activities
+              (prospect_id, opportunity_id, subject, activity_type, scheduled_at, assigned_user_id, status, notes, previous_activity_id)
+            VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)
+          `, [previous.prospect_id, previous.opportunity_id, subject, body.activity_type, scheduledAt, userId, notes, activityId]);
+          await conn.query(`
+            INSERT INTO crm_activity_history
+              (activity_id, action_type, new_date, new_status, new_assigned_user_id, new_subject,
+               reason, changed_by, follow_up_activity_id)
+            VALUES (?, 'CREATED', ?, 'PENDING', ?, ?, 'Actividad de seguimiento creada', ?, ?)
+          `, [result.insertId, scheduledAt, userId, subject, actorId, result.insertId]);
+          return this.getById(result.insertId, conn);
+        });
+      });
     } catch (error) {
-      await conn.rollback();
       throw error;
     } finally {
-      conn.release();
+      releaseConnection(conn);
     }
   }
 
@@ -542,3 +575,4 @@ class CrmActivitiesService {
 }
 
 module.exports = CrmActivitiesService;
+module.exports.parseBoliviaDate = parseBoliviaDate;

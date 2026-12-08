@@ -15,7 +15,7 @@ const STAGES = [
   ['WON', 'Ganada'],
   ['LOST', 'Perdida'],
 ];
-const MEMBERSHIP_STATUSES = { PENDING: 'Pendiente', ACTIVE: 'Activa', EXPIRED: 'Vencida', CANCELLED: 'Cancelada' };
+const MEMBERSHIP_STATUSES = { PENDING: 'Pendiente de pago', ACTIVE: 'Activa', SCHEDULED: 'Programada', EXPIRED: 'Vencida', CANCELLED: 'Cancelada' };
 const PAYMENT_STATUSES = { REGISTERED: 'Registrado', CANCELLED: 'Cancelado' };
 const EMPTY_FORM = { prospect_id: '', plan_id: '', assigned_user_id: '', notes: '' };
 
@@ -447,12 +447,25 @@ export default function CrmOpportunities() {
                   <div><dt>Importe estimado</dt><dd>{moneyLabel(modal.item.estimated_amount)}</dd></div>
                   <div><dt>Responsable</dt><dd>{modal.item.responsible_name}</dd></div>
                   <div><dt>Etapa</dt><dd>{stageLabel(modal.item.stage)}</dd></div>
+                  {modal.item.stage === 'WON' && (
+                    <>
+                      <div><dt>Pago actual</dt><dd>{PAYMENT_STATUSES[modal.item.payment_status] || 'Sin registro válido'}</dd></div>
+                      <div><dt>Vigencia actual</dt><dd>{MEMBERSHIP_STATUSES[modal.item.membership_effective_status || modal.item.membership_status] || 'No disponible'}</dd></div>
+                    </>
+                  )}
                 </dl>
                 <section className="crm-op-detail-activities">
                   {activitySuccess && <div className="crm-op-success" role="status">{activitySuccess}</div>}
+                  {modal.item.stage === 'WON' && modal.item.payment_status && (
+                    <p className={modal.item.payment_status === 'CANCELLED' ? 'crm-op-warning' : 'crm-op-success'} role={modal.item.payment_status === 'CANCELLED' ? 'alert' : 'status'}>
+                      {modal.item.payment_status === 'CANCELLED'
+                        ? 'La oportunidad conserva su cierre histórico como ganada, pero el pago asociado fue anulado y la venta está revertida financieramente.'
+                        : 'Cierre comercial histórico como ganado con pago registrado.'}
+                    </p>
+                  )}
                   <h3>Historial comercial</h3>
                   <CrmActivityHistory activities={activityHistory} emptyMessage="No existen actividades relacionadas." />
-                  {permissions.canWrite && modal.item.prospect_status !== 'DISCARDED' && !['WON', 'LOST'].includes(modal.item.stage) && (
+                  {permissions.canWrite && modal.item.prospect_status !== 'DISCARDED' && modal.item.stage !== 'LOST' && (
                     <button type="button" className="crm-op-primary crm-op-schedule-activity" onClick={openActivitySchedule}>Programar actividad</button>
                   )}
                 </section>

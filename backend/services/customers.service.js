@@ -1,5 +1,10 @@
 const { BadRequestException, NotFoundException } = require('../middlewares/errors');
 const { LessThanOrEqual, MoreThanOrEqual, Not } = require('../repositories/mysql.repository');
+const {
+  findContactMatches,
+  inTransaction,
+  withContactLocks,
+} = require('./crm-contact-identity');
 
 class CustomersService {
   constructor(customerRepository) {
@@ -22,11 +27,17 @@ class CustomersService {
   // NORMALIZACIÓN DE DATOS
   // =====================================================
 
-          normalizeText(value        )         {
+  normalizeText(value) {
+    if (typeof value !== 'string') {
+      throw new BadRequestException('El nombre y apellido deben ser texto válido');
+    }
     return value.trim().replace(/\s+/g, ' ');
   }
 
-          normalizePhone(value        )         {
+  normalizePhone(value) {
+    if (typeof value !== 'string') {
+      throw new BadRequestException('El teléfono debe ser texto válido');
+    }
     return value.trim().replace(/\s+/g, '');
   }
 
@@ -74,33 +85,18 @@ class CustomersService {
   // DETECTAR DUPLICADOS
   // =====================================================
 
-          async validateDuplicates(
-    firstName        ,
-    lastName        ,
-    phone        ,
-    excludedCustomerId         ,
-  ) {
-    // ---------------------------------------------------
-    // TELÉFONO DUPLICADO
-    // ---------------------------------------------------
-
-    const customerWithSamePhone = await this.customerRepository.findDuplicatePhone(phone, excludedCustomerId);
-
-    if (customerWithSamePhone) {
+  async validateDuplicates(phone, excludedCustomerId, email, executor) {
+    const [linkedProspects] = excludedCustomerId
+      ? await executor.query('SELECT prospect_id FROM crm_prospects WHERE customer_id = ? LIMIT 1', [excludedCustomerId])
+      : [[]];
+    const matches = await findContactMatches(executor, phone, email, {
+      customerId: excludedCustomerId,
+      prospectId: linkedProspects[0]?.prospect_id,
+    });
+    const duplicate = matches.customers[0] || matches.prospects[0];
+    if (duplicate) {
       throw new BadRequestException(
-        `Ya existe un cliente registrado con el teléfono ${phone}: ${customerWithSamePhone.first_name} ${customerWithSamePhone.last_name}`,
-      );
-    }
-
-    // ---------------------------------------------------
-    // POSIBLE DUPLICADO POR NOMBRE Y APELLIDO
-    // ---------------------------------------------------
-
-    const customerWithSameName = await this.customerRepository.findDuplicateName(firstName, lastName, excludedCustomerId);
-
-    if (customerWithSameName) {
-      throw new BadRequestException(
-        `Posible cliente duplicado: ya existe "${customerWithSameName.first_name} ${customerWithSameName.last_name}" con el teléfono ${customerWithSameName.phone}`,
+        `Ya existe un registro con el teléfono o correo ingresado${duplicate.first_name ? `: ${duplicate.first_name} ${duplicate.last_name}` : ''}`,
       );
     }
   }
@@ -123,14 +119,20 @@ class CustomersService {
     const phone = this.normalizePhone(
       createCustomerDto.phone,
     );
+    const email = createCustomerDto.email == null
+      ? null
+      : typeof createCustomerDto.email === 'string'
+        ? createCustomerDto.email.trim() || null
+        : null;
+
+    if (createCustomerDto.email != null && typeof createCustomerDto.email !== 'string') {
+      throw new BadRequestException('El correo electrónico debe ser texto válido');
+    }
+    if (createCustomerDto.notes != null && typeof createCustomerDto.notes !== 'string') {
+      throw new BadRequestException('Las observaciones deben ser texto válido');
+    }
 
     this.validateRequiredData(
-      firstName,
-      lastName,
-      phone,
-    );
-
-    await this.validateDuplicates(
       firstName,
       lastName,
       phone,
@@ -144,9 +146,7 @@ class CustomersService {
         last_name: lastName,
         phone,
 
-        email:
-          createCustomerDto.email?.trim() ||
-          null,
+        email,
 
         birth_date:
           createCustomerDto.birth_date ||
@@ -158,9 +158,12 @@ class CustomersService {
       });
 
     try {
-      return await this.customerRepository.save(
-        customer,
-      );
+      return await this.customerRepository.withConnection((connection) =>
+        withContactLocks(connection, { phone, email }, () =>
+          inTransaction(connection, async () => {
+            await this.validateDuplicates(phone, undefined, email, connection);
+            return this.customerRepository.save(customer, connection);
+          })));
     } catch (error) {
       if (error && typeof error === 'object') {
         const databaseError = error;
@@ -221,46 +224,48 @@ class CustomersService {
       phone,
     );
 
-    await this.validateDuplicates(
-      firstName,
-      lastName,
-      phone,
-      id,
-    );
-
-    customer.first_name = firstName;
-    customer.last_name = lastName;
-    customer.phone = phone;
-
-    if (
-      updateCustomerDto.email !== undefined
-    ) {
-      customer.email =
-        updateCustomerDto.email?.trim() ||
-        null;
+    const email = updateCustomerDto.email === undefined
+      ? customer.email
+      : updateCustomerDto.email == null
+        ? null
+        : typeof updateCustomerDto.email === 'string'
+          ? updateCustomerDto.email.trim() || null
+          : null;
+    if (updateCustomerDto.email != null && updateCustomerDto.email !== undefined &&
+        typeof updateCustomerDto.email !== 'string') {
+      throw new BadRequestException('El correo electrónico debe ser texto válido');
     }
-
-    if (
-      updateCustomerDto.birth_date !==
-      undefined
-    ) {
-      customer.birth_date =
-        updateCustomerDto.birth_date ||
-        null;
-    }
-
-    if (
-      updateCustomerDto.notes !== undefined
-    ) {
-      customer.notes =
-        updateCustomerDto.notes?.trim() ||
-        null;
+    if (updateCustomerDto.notes != null && typeof updateCustomerDto.notes !== 'string') {
+      throw new BadRequestException('Las observaciones deben ser texto válido');
     }
 
     try {
-      return await this.customerRepository.save(
-        customer,
-      );
+      return await this.customerRepository.withConnection((connection) =>
+        withContactLocks(connection, [
+          { phone: customer.phone, email: customer.email },
+          { phone, email },
+        ], () =>
+          inTransaction(connection, async () => {
+            const current = await this.customerRepository.findOne({
+              where: { id_customer: id },
+            }, connection);
+            if (!current) throw new NotFoundException('Cliente no encontrado');
+            if (current.phone !== customer.phone || current.email !== customer.email) {
+              throw new BadRequestException('Los datos del cliente cambiaron. Recarga la ficha e inténtalo nuevamente');
+            }
+            await this.validateDuplicates(phone, id, email, connection);
+            current.first_name = firstName;
+            current.last_name = lastName;
+            current.phone = phone;
+            current.email = email;
+            if (updateCustomerDto.birth_date !== undefined) {
+              current.birth_date = updateCustomerDto.birth_date || null;
+            }
+            if (updateCustomerDto.notes !== undefined) {
+              current.notes = updateCustomerDto.notes?.trim() || null;
+            }
+            return this.customerRepository.save(current, connection);
+          })));
     } catch (error) {
       if (error && typeof error === 'object') {
         const databaseError = error;

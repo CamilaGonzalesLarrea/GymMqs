@@ -5,6 +5,55 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const CrmActivitiesService = require('../services/crm-activities.service');
+const { parseBoliviaDate } = CrmActivitiesService;
+
+test('Bolivia date parsing accepts evening times and UTC day, month, and year rollovers', () => {
+  for (const [input, expected] of [
+    ['2026-03-15T00:00', '2026-03-15 00:00:00'],
+    ['2026-03-15T19:59', '2026-03-15 19:59:00'],
+    ['2026-03-15T20:00', '2026-03-15 20:00:00'],
+    ['2026-03-15T23:59', '2026-03-15 23:59:00'],
+    ['2026-01-31T23:59', '2026-01-31 23:59:00'],
+    ['2026-12-31T23:59', '2026-12-31 23:59:00'],
+  ]) {
+    assert.equal(parseBoliviaDate(input, 'La fecha'), expected);
+  }
+});
+
+test('Bolivia date parsing rejects nonexistent calendar dates and invalid times', () => {
+  for (const input of [
+    '2026-02-29T12:00',
+    '2026-13-01T12:00',
+    '2026-04-31T12:00',
+    '2026-03-15T24:00',
+    '2026-03-15T23:60',
+    '0999-03-15T12:00',
+  ]) {
+    assert.throws(() => parseBoliviaDate(input, 'La fecha'), (error) => error.status === 400);
+  }
+});
+
+test('agenda date filters accept the final minute of the selected date', async () => {
+  const calls = [];
+  const db = {
+    async getConnection() {
+      throw new Error('No debe abrir una transacción para consultar la agenda');
+    },
+    async query(sql, params = []) {
+      calls.push({ sql, params });
+      if (/SELECT COUNT\(\*\) AS total FROM crm_activities a/.test(sql)) return [[{ total: 0 }]];
+      if (/SELECT a\.\*/.test(sql)) return [[]];
+      if (/SELECT status, COUNT\(\*\) total FROM crm_activities/.test(sql)) return [[]];
+      if (/SELECT COUNT\(\*\) total FROM crm_activities WHERE status/.test(sql)) return [[{ total: 0 }]];
+      throw new Error(`Unexpected agenda query: ${sql}`);
+    },
+  };
+
+  await new CrmActivitiesService(db).list({ from: '2026-12-31', to: '2026-12-31' });
+
+  assert.deepEqual(calls[0].params, ['2026-12-31 00:00:00', '2026-12-31 23:59:59']);
+  assert.match(calls[0].sql, /a\.scheduled_at >= \? AND a\.scheduled_at <= \?/);
+});
 
 test('activity creation validates required relations and creates history transactionally', async () => {
   let committed = false;
@@ -16,6 +65,12 @@ test('activity creation validates required relations and creates history transac
     async rollback() {},
     release() {},
     async query(sql, params) {
+      if (/GET_LOCK/.test(sql)) return [[{ acquired: 1 }]];
+      if (/RELEASE_LOCK/.test(sql)) return [[{ released: 1 }]];
+      if (/FROM crm_prospects/.test(sql)) return [[{ prospect_id: 1, status: 'NEW' }]];
+      if (/FROM crm_opportunities/.test(sql)) return [[{ opportunity_id: 2, stage: 'NEW' }]];
+      if (/FROM users u/.test(sql)) return [[{ allowed: 1 }]];
+      if (/SELECT activity_id FROM crm_activities/.test(sql)) return [[]];
       if (/SELECT \*/.test(sql) || /FROM crm_activities a/.test(sql)) {
         return [[{ activity_id: 10, prospect_id: 1, opportunity_id: 2, subject: 'Llamar al prospecto', activity_type: 'CALL', status: 'PENDING', assigned_user_id: 7, scheduled_at: '2099-01-01 10:00:00' }]];
       }
@@ -85,11 +140,17 @@ test('activity can be created from a prospect without adding or linking an oppor
     async rollback() {},
     release() {},
     async query(sql, params) {
+      if (/GET_LOCK/.test(sql)) return [[{ acquired: 1 }]];
+      if (/RELEASE_LOCK/.test(sql)) return [[{ released: 1 }]];
+      if (/FROM crm_prospects/.test(sql)) return [[{ prospect_id: 4, status: 'NEW' }]];
+      if (/FROM users u/.test(sql)) return [[{ allowed: 1 }]];
+      if (/SELECT activity_id FROM crm_activities/.test(sql)) return [[]];
       if (/INSERT INTO crm_activities/.test(sql)) {
         insertedActivity = params;
         return [{ insertId: 12 }];
       }
       if (/INSERT INTO crm_activity_history/.test(sql)) return [{ insertId: 1 }];
+      if (/FROM crm_activities a/.test(sql)) return [[{ activity_id: 12, prospect_id: 4, opportunity_id: null }]];
       throw new Error(`Unexpected transaction query: ${sql}`);
     },
   };
@@ -165,6 +226,7 @@ test('completion accepts omitted, null and empty optional values but requires a 
           return [{ affectedRows: 1 }];
         }
         if (/INSERT INTO crm_activity_history/.test(sql)) return [{ insertId: 1 }];
+        if (/FROM crm_activities a/.test(sql)) return [[{ activity_id: 3, status: 'COMPLETED' }]];
         throw new Error(`Unexpected transaction query: ${sql}`);
       },
     };
@@ -326,4 +388,84 @@ test('activity creation remains protected by CRM write permission', async () => 
     (error) => error.status === 403,
   );
   assert.equal(openedConnection, false);
+});
+
+test('post-sale follow-ups are allowed on won opportunities and rejected on lost ones or inactive assignees', async () => {
+  async function createFollowUp(stage, userAllowed = true) {
+    let committed = false;
+    let rolledBack = false;
+    const connection = {
+      async beginTransaction() {},
+      async commit() { committed = true; },
+      async rollback() { rolledBack = true; },
+      release() {},
+      async query(sql) {
+        if (/GET_LOCK/.test(sql)) return [[{ acquired: 1 }]];
+        if (/RELEASE_LOCK/.test(sql)) return [[{ released: 1 }]];
+        if (/SELECT \* FROM crm_activities/.test(sql)) {
+          return [[{ activity_id: 5, prospect_id: 1, opportunity_id: 2, status: 'COMPLETED' }]];
+        }
+        if (/FROM crm_prospects/.test(sql)) return [[{ prospect_id: 1, status: 'CONVERTED' }]];
+        if (/FROM crm_opportunities/.test(sql)) return [[{ opportunity_id: 2, stage }]];
+        if (/FROM users u/.test(sql)) return userAllowed ? [[{ allowed: 1 }]] : [[]];
+        if (/SELECT activity_id FROM crm_activities/.test(sql)) return [[]];
+        if (/INSERT INTO crm_activities/.test(sql)) return [{ insertId: 11 }];
+        if (/INSERT INTO crm_activity_history/.test(sql)) return [{ insertId: 1 }];
+        if (/FROM crm_activities a/.test(sql)) return [[{ activity_id: 11, status: 'PENDING', opportunity_id: 2 }]];
+        throw new Error(`Unexpected follow-up query: ${sql}`);
+      },
+    };
+    const db = {
+      async getConnection() { return connection; },
+      async query(sql) {
+        if (/SELECT 1 FROM users u/.test(sql)) return [[{ allowed: 1 }]];
+        throw new Error(`Unexpected service query: ${sql}`);
+      },
+    };
+    const service = new CrmActivitiesService(db);
+    try {
+      const result = await service.followUp(5, {
+        activity_type: 'CALL',
+        subject: 'Confirmar inicio de entrenamiento',
+        scheduled_at: '2099-01-01T10:00',
+        assigned_user_id: 7,
+      }, 7);
+      return { result, committed, rolledBack };
+    } catch (error) {
+      return { error, committed, rolledBack };
+    }
+  }
+
+  const won = await createFollowUp('WON');
+  assert.equal(won.result.activity_id, 11);
+  assert.equal(won.committed, true);
+  const lost = await createFollowUp('LOST');
+  assert.equal(lost.error.status, 400);
+  assert.match(lost.error.message, /oportunidad perdida/);
+  assert.equal(lost.committed, false);
+  assert.equal(lost.rolledBack, true);
+  const inactive = await createFollowUp('WON', false);
+  assert.equal(inactive.error.status, 400);
+  assert.match(inactive.error.message, /responsable no existe, está inactivo/);
+  assert.equal(inactive.committed, false);
+});
+
+test('activity options expose won opportunities for posventa but omit lost and discarded records', async () => {
+  let opportunitySql;
+  const db = {
+    async query(sql) {
+      if (/FROM crm_prospects/.test(sql)) return [[]];
+      if (/FROM crm_opportunities/.test(sql)) {
+        opportunitySql = sql;
+        return [[{ opportunity_id: 10, stage: 'WON' }]];
+      }
+      if (/FROM users u/.test(sql)) return [[]];
+      throw new Error(`Unexpected options query: ${sql}`);
+    },
+    async getConnection() { throw new Error('No requiere transacción'); },
+  };
+  const options = await new CrmActivitiesService(db).getOptions();
+  assert.match(opportunitySql, /o\.stage <> 'LOST'/);
+  assert.match(opportunitySql, /p\.status <> 'DISCARDED'/);
+  assert.deepEqual(options.opportunities.map((row) => row.stage), ['WON']);
 });

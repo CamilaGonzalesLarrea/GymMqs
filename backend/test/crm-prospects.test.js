@@ -26,6 +26,14 @@ function createDb() {
     async rollback() {},
     release() {},
     async query(sql, params) {
+      if (/GET_LOCK/.test(sql)) return [[{ acquired: 1 }]];
+      if (/RELEASE_LOCK/.test(sql)) return [[{ released: 1 }]];
+      if (/SELECT phone, email, status, customer_id FROM crm_prospects/.test(sql)) {
+        return [[{ phone: prospect.phone, email: prospect.email, status: prospect.status, customer_id: prospect.customer_id || null }]];
+      }
+      if (/SELECT p\.\*/.test(sql)) return [[prospect]];
+      if (/FROM users u/.test(sql)) return [[{ allowed: 1 }]];
+      if (/FROM crm_prospects/.test(sql) || /FROM customers/.test(sql)) return [[]];
       if (/INSERT INTO crm_prospects/.test(sql)) {
         saved.push(params);
         return [{ insertId: 1 }];
@@ -203,10 +211,13 @@ test('create-and-link conversion creates, links and audits in one transaction', 
     async rollback() { rolledBack = true; },
     release() {},
     async query(sql, params) {
+      if (/GET_LOCK/.test(sql)) return [[{ acquired: 1 }]];
+      if (/RELEASE_LOCK/.test(sql)) return [[{ released: 1 }]];
       if (/FROM crm_prospects\s*\n\s*WHERE prospect_id/.test(sql) || /FROM crm_prospects/.test(sql) && /FOR UPDATE/.test(sql)) {
         return [[prospect]];
       }
-      if (/FROM customers\s*\n\s*WHERE phone/.test(sql)) return [[]];
+      if (/SELECT p\.\*/.test(sql)) return [[prospect]];
+      if (/FROM crm_prospects/.test(sql) || /FROM customers/.test(sql)) return [[]];
       if (/INSERT INTO customers/.test(sql)) {
         insertParams = params;
         return [{ insertId: 25 }];
@@ -253,9 +264,12 @@ test('create-and-link conversion rejects duplicate customers and rolls back', as
     async rollback() { rolledBack = true; },
     release() {},
     async query(sql) {
+      if (/GET_LOCK/.test(sql)) return [[{ acquired: 1 }]];
+      if (/RELEASE_LOCK/.test(sql)) return [[{ released: 1 }]];
       if (/FROM crm_prospects/.test(sql) && /FOR UPDATE/.test(sql)) {
         return [[{ prospect_id: 1, first_name: 'Camila', last_name: 'Gonzales', phone: '7654321', email: null, status: 'NEW', customer_id: null }]];
       }
+      if (/FROM crm_prospects/.test(sql)) return [[]];
       if (/FROM customers/.test(sql)) {
         return [[{ id_customer: 8, first_name: 'Camila', last_name: 'Gonzales', phone: '7654321', email: null }]];
       }
@@ -266,6 +280,7 @@ test('create-and-link conversion rejects duplicate customers and rolls back', as
     async getConnection() { return connection; },
     async query(sql) {
       if (/FROM users u/.test(sql) && /permission_code/.test(sql)) return [[{ allowed: 1 }]];
+      if (/SELECT p\.\*/.test(sql)) return [[{ prospect_id: 1, first_name: 'Camila', last_name: 'Gonzales', phone: '7654321', email: null, status: 'NEW', customer_id: null }]];
       throw new Error(`Unexpected service query: ${sql}`);
     },
   };
@@ -277,7 +292,167 @@ test('create-and-link conversion rejects duplicate customers and rolls back', as
       phone: '7654321',
       email: null,
     }, 7),
-    (error) => error.status === 409 && /datos coincidentes/.test(error.message),
+    (error) => error.status === 409 && /teléfono o correo/.test(error.message),
   );
   assert.equal(rolledBack, true);
+});
+
+test('converted prospects cannot be discarded and discarded prospects cannot be converted', async () => {
+  const service = new CrmProspectsService({
+    async query() { return [[]]; },
+    async getConnection() { throw new Error('No debe abrir una transacción'); },
+  });
+  service.hasPermission = async () => true;
+  service.getById = async () => ({
+    ...validBody(),
+    prospect_id: 1,
+    status: 'CONVERTED',
+    customer_id: 25,
+    discard_reason: null,
+  });
+  await assert.rejects(
+    service.update(1, { status: 'DISCARDED', discard_reason: 'Duplicado' }, 7),
+    (error) => error.status === 400 && /no puede descartarse/.test(error.message),
+  );
+  service.getById = async () => ({
+    ...validBody(),
+    prospect_id: 1,
+    status: 'DISCARDED',
+    customer_id: null,
+  });
+  await assert.rejects(
+    service.convert(1, { create_customer: true, first_name: 'Camila', last_name: 'Gonzales', phone: '7654321' }, 7),
+    (error) => error.status === 409 && /prospecto descartado/.test(error.message),
+  );
+  service.getById = async () => ({ ...validBody(), prospect_id: 1, status: 'NEW', customer_id: null });
+  await assert.rejects(
+    service.update(1, { status: 'CONVERTED' }, 7),
+    (error) => error.status === 400 && /opción de conversión/.test(error.message),
+  );
+});
+
+test('matching a customer by name requires explicit confirmation and preserves contact review', async () => {
+  const prospect = {
+    prospect_id: 1,
+    first_name: 'Camila',
+    last_name: 'Gonzales',
+    phone: '7654321',
+    email: null,
+    status: 'NEW',
+    customer_id: null,
+  };
+  const customer = {
+    id_customer: 25,
+    first_name: 'Camila',
+    last_name: 'Gonzales',
+    phone: '7123456',
+    email: 'camila@example.test',
+  };
+  let committed = false;
+  let rolledBack = false;
+  const connection = {
+    async beginTransaction() {},
+    async commit() { committed = true; },
+    async rollback() { rolledBack = true; },
+    release() {},
+    async query(sql) {
+      if (/GET_LOCK/.test(sql)) return [[{ acquired: 1 }]];
+      if (/RELEASE_LOCK/.test(sql)) return [[{ released: 1 }]];
+      if (/FROM crm_prospects/.test(sql) && /WHERE prospect_id =/.test(sql)) return [[prospect]];
+      if (/FROM customers/.test(sql) && /id_customer =/.test(sql)) return [[customer]];
+      if (/FROM crm_prospects/.test(sql) && /customer_id =/.test(sql)) return [[]];
+      if (/FROM crm_prospects/.test(sql) || /FROM customers/.test(sql)) return [[]];
+      if (/UPDATE crm_prospects/.test(sql) || /INSERT INTO audit_logs/.test(sql)) return [{ affectedRows: 1 }];
+      throw new Error(`Unexpected transaction query: ${sql}`);
+    },
+  };
+  const db = {
+    async getConnection() { return connection; },
+    async query(sql) {
+      if (/FROM users u/.test(sql)) return [[{ allowed: 1 }]];
+      if (/FROM customers/.test(sql)) return [[customer]];
+      return [[]];
+    },
+  };
+  const service = new CrmProspectsService(db);
+  service.getById = async () => prospect;
+
+  await assert.rejects(
+    service.convert(1, { customer_id: 25 }, 7),
+    (error) => error.status === 409 && /Confirma expresamente/.test(error.message),
+  );
+  assert.equal(rolledBack, true);
+  assert.equal(committed, false);
+
+  rolledBack = false;
+  const result = await service.convert(1, { customer_id: 25, confirm_name_match: true }, 7);
+  assert.equal(result.prospect_id, 1);
+  assert.equal(committed, true);
+  assert.equal(rolledBack, false);
+});
+
+test('customer match search returns normalized name matches with reviewable contact fields', async () => {
+  const prospect = {
+    prospect_id: 1,
+    first_name: 'Camila',
+    last_name: 'Gonzales',
+    phone: '7654321',
+    email: null,
+  };
+  const candidate = {
+    id_customer: 25,
+    first_name: ' camila ',
+    last_name: 'Gonzales',
+    phone: '7123456',
+    email: 'camila@example.test',
+  };
+  const db = {
+    async query(sql) {
+      if (/SELECT p\.\*/.test(sql)) return [[prospect]];
+      if (/FROM customers/.test(sql) && /LOWER\(TRIM/.test(sql)) return [[candidate]];
+      return [[]];
+    },
+  };
+  const service = new CrmProspectsService(db);
+  service.getById = async () => prospect;
+  const matches = await service.customerMatches(1);
+  assert.equal(matches.length, 1);
+  assert.equal(matches[0].match_type, 'name');
+  assert.equal(matches[0].id, candidate.id_customer);
+  assert.equal(matches[0].phone, candidate.phone);
+  assert.equal(matches[0].email, candidate.email);
+});
+
+test('a concurrent conversion cannot be overwritten by a stale prospect update', async () => {
+  let rolledBack = false;
+  let updated = false;
+  const connection = {
+    async beginTransaction() {},
+    async commit() {},
+    async rollback() { rolledBack = true; },
+    release() {},
+    async query(sql) {
+      if (/GET_LOCK/.test(sql)) return [[{ acquired: 1 }]];
+      if (/RELEASE_LOCK/.test(sql)) return [[{ released: 1 }]];
+      if (/SELECT phone, email, status, customer_id FROM crm_prospects/.test(sql)) {
+        return [[{ phone: '7654321', email: null, status: 'CONVERTED', customer_id: 25 }]];
+      }
+      if (/UPDATE crm_prospects/.test(sql)) updated = true;
+      return [[]];
+    },
+  };
+  const db = { async getConnection() { return connection; }, async query() { return [[]]; } };
+  const service = new CrmProspectsService(db);
+  service.getById = async () => ({
+    ...validBody(),
+    prospect_id: 1,
+    status: 'NEW',
+    customer_id: null,
+  });
+  await assert.rejects(
+    service.update(1, { status: 'DISCARDED', discard_reason: 'No corresponde' }, 7),
+    (error) => error.status === 409 && /cambiaron/.test(error.message),
+  );
+  assert.equal(rolledBack, true);
+  assert.equal(updated, false);
 });

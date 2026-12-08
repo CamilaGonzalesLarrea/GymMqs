@@ -1,5 +1,7 @@
 // Small parameterized MySQL data layer for the four existing entities.
 // Operators are internal values, never accepted from HTTP input.
+const { releaseConnection } = require('../services/crm-contact-identity');
+
 const LessThanOrEqual = value => ({op:'<=', value});
 const MoreThanOrEqual = value => ({op:'>=', value});
 const Not = value => ({op:'!=', value});
@@ -17,7 +19,7 @@ function createRepository(db, table) {
     return '`' + name + '`';
   };
   const projection = schema.columns.map(column).join(', ');
-  async function select(options = {}, one = false) {
+  async function select(options = {}, one = false, executor = db) {
     const values = [];
     const groups = options.where ? (Array.isArray(options.where) ? options.where : [options.where]) : [];
     const clauses = groups.map(group => '(' + Object.entries(group).map(([key, value]) => {
@@ -31,29 +33,38 @@ function createRepository(db, table) {
       if (!['ASC','DESC'].includes(value)) throw new Error('Invalid order');
       return column(key) + ' ' + value;
     }).join(', ');
-    const [rows] = await db.query(`SELECT ${projection} FROM \`${table}\`${clauses.length ? ' WHERE '+clauses.join(' OR ') : ''}${order ? ' ORDER BY '+order : ''}${one ? ' LIMIT 1' : ''}`, values);
+    const [rows] = await executor.query(`SELECT ${projection} FROM \`${table}\`${clauses.length ? ' WHERE '+clauses.join(' OR ') : ''}${order ? ' ORDER BY '+order : ''}${one ? ' LIMIT 1' : ''}`, values);
     return one ? (rows[0] || null) : rows;
   }
   return {
-    find: options => select(options), findOne: options => select(options, true),
+    find: (options, executor) => select(options, false, executor),
+    findOne: (options, executor) => select(options, true, executor),
     create: data => Object.fromEntries(Object.entries(data).filter(([k,v]) => schema.columns.includes(k) && v !== undefined)),
-    async save(data) {
+    async save(data, executor = db) {
       const id = data[schema.key];
       const entries = Object.entries(data).filter(([k,v]) => schema.columns.includes(k) && k !== schema.key && v !== undefined);
       if (id !== undefined) {
-        if (entries.length) await db.query(`UPDATE \`${table}\` SET ${entries.map(([k])=>column(k)+' = ?').join(', ')} WHERE ${column(schema.key)} = ?`, [...entries.map(([,v])=>v), id]);
+        if (entries.length) await executor.query(`UPDATE \`${table}\` SET ${entries.map(([k])=>column(k)+' = ?').join(', ')} WHERE ${column(schema.key)} = ?`, [...entries.map(([,v])=>v), id]);
       } else {
-        const [result] = await db.query(`INSERT INTO \`${table}\` (${entries.map(([k])=>column(k)).join(', ')}) VALUES (${entries.map(()=>'?').join(', ')})`,entries.map(([,v])=>v));
+        const [result] = await executor.query(`INSERT INTO \`${table}\` (${entries.map(([k])=>column(k)).join(', ')}) VALUES (${entries.map(()=>'?').join(', ')})`,entries.map(([,v])=>v));
         data[schema.key] = result.insertId;
       }
-      return select({where:{[schema.key]:data[schema.key]}}, true);
+      return select({where:{[schema.key]:data[schema.key]}}, true, executor);
     },
-    async findDuplicatePhone(phone, excluded) {
-      const [rows] = await db.query(`SELECT ${projection} FROM customers WHERE TRIM(phone) = ?${excluded === undefined ? '' : ' AND id_customer != ?'} LIMIT 1`, excluded === undefined ? [phone] : [phone,excluded]);
+    async withConnection(callback) {
+      const connection = await db.getConnection();
+      try {
+        return await callback(connection);
+      } finally {
+        releaseConnection(connection);
+      }
+    },
+    async findDuplicatePhone(phone, excluded, executor = db) {
+      const [rows] = await executor.query(`SELECT ${projection} FROM customers WHERE TRIM(phone) = ?${excluded === undefined ? '' : ' AND id_customer != ?'} LIMIT 1`, excluded === undefined ? [phone] : [phone,excluded]);
       return rows[0] || null;
     },
-    async findDuplicateName(firstName, lastName, excluded) {
-      const [rows] = await db.query(`SELECT ${projection} FROM customers WHERE LOWER(TRIM(first_name)) = LOWER(?) AND LOWER(TRIM(last_name)) = LOWER(?)${excluded === undefined ? '' : ' AND id_customer != ?'} LIMIT 1`, excluded === undefined ? [firstName,lastName] : [firstName,lastName,excluded]);
+    async findDuplicateName(firstName, lastName, excluded, executor = db) {
+      const [rows] = await executor.query(`SELECT ${projection} FROM customers WHERE LOWER(TRIM(first_name)) = LOWER(?) AND LOWER(TRIM(last_name)) = LOWER(?)${excluded === undefined ? '' : ' AND id_customer != ?'} LIMIT 1`, excluded === undefined ? [firstName,lastName] : [firstName,lastName,excluded]);
       return rows[0] || null;
     },
     async expireBefore(today) {

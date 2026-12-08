@@ -1,6 +1,11 @@
 'use strict';
 
 const { BadRequestException, NotFoundException, HttpError } = require('../middlewares/errors');
+const {
+  inTransaction,
+  releaseConnection,
+  withAdvisoryLocks,
+} = require('./crm-contact-identity');
 
 const MAX_ID = 2147483647;
 const STAGES = new Set(['NEW', 'CONTACTED', 'VISIT_SCHEDULED', 'ENROLLMENT_PENDING', 'WON', 'LOST']);
@@ -47,6 +52,33 @@ function onlyFields(body, allowed) {
   for (const key of Object.keys(body)) {
     if (!allowed.includes(key)) throw new BadRequestException(`Campo no permitido: ${key}`);
   }
+}
+
+function boliviaDate() {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/La_Paz',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+  const values = Object.fromEntries(parts.filter((part) => part.type !== 'literal').map((part) => [part.type, part.value]));
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
+function effectiveMembershipStatus(membership) {
+  if (!membership.membership_status || membership.membership_status !== 'ACTIVE') {
+    return membership.membership_status || null;
+  }
+  const today = boliviaDate();
+  const startDate = membership.membership_start_date
+    ? String(membership.membership_start_date).slice(0, 10)
+    : null;
+  const endDate = membership.membership_end_date
+    ? String(membership.membership_end_date).slice(0, 10)
+    : null;
+  if (endDate && endDate < today) return 'EXPIRED';
+  if (startDate && startDate > today) return 'SCHEDULED';
+  return 'ACTIVE';
 }
 
 class CrmOpportunitiesService {
@@ -147,10 +179,17 @@ class CrmOpportunitiesService {
              o.stage, o.estimated_amount, o.membership_id, o.notes, o.loss_reason,
              o.created_at, o.updated_at, o.closed_at,
              CONCAT(p.first_name, ' ', p.last_name) AS prospect_name,
-             p.first_name, p.last_name, mp.plan_name, u.username AS responsible_name
+             p.first_name, p.last_name, mp.plan_name, u.username AS responsible_name,
+             m.status AS membership_status,
+             DATE_FORMAT(m.start_date, '%Y-%m-%d') AS membership_start_date,
+             DATE_FORMAT(m.end_date, '%Y-%m-%d') AS membership_end_date,
+             pay.status AS payment_status,
+             CASE WHEN pay.status = 'CANCELLED' THEN 1 ELSE 0 END AS sale_reversed
       FROM crm_opportunities o
       JOIN crm_prospects p ON p.prospect_id = o.prospect_id
       JOIN membership_plans mp ON mp.id_plan = o.plan_id
+      LEFT JOIN memberships m ON m.id_membership = o.membership_id
+      LEFT JOIN payments pay ON pay.id_membership = m.id_membership
       JOIN users u ON u.id_user = o.assigned_user_id
       ${where}
       ORDER BY o.created_at DESC, o.opportunity_id DESC
@@ -158,40 +197,54 @@ class CrmOpportunitiesService {
     `, [...params, limit, offset]);
     const summary = { total: Number(countRow.total), NEW: 0, CONTACTED: 0, VISIT_SCHEDULED: 0, ENROLLMENT_PENDING: 0, WON: 0, LOST: 0 };
     for (const row of stageRows) summary[row.stage] = Number(row.total);
-    return { items: rows, page, limit, total: summary.total, pages: Math.ceil(summary.total / limit), summary };
+    const items = rows.map((row) => ({
+      ...row,
+      membership_effective_status: effectiveMembershipStatus(row),
+    }));
+    return { items, page, limit, total: summary.total, pages: Math.ceil(summary.total / limit), summary };
   }
 
-  async getById(id) {
+  async getById(id, executor = this.db) {
     const opportunityId = positiveId(id, 'La oportunidad');
-    const [rows] = await this.db.query(`
+    const [rows] = await executor.query(`
       SELECT o.*, CONCAT(p.first_name, ' ', p.last_name) AS prospect_name,
              p.first_name, p.last_name, p.status AS prospect_status, p.customer_id,
              mp.plan_name, mp.price AS plan_price,
+             m.status AS membership_status,
+             DATE_FORMAT(m.start_date, '%Y-%m-%d') AS membership_start_date,
+             DATE_FORMAT(m.end_date, '%Y-%m-%d') AS membership_end_date,
+             pay.status AS payment_status,
+             CASE WHEN pay.status = 'CANCELLED' THEN 1 ELSE 0 END AS sale_reversed,
              u.username AS responsible_name
       FROM crm_opportunities o
       JOIN crm_prospects p ON p.prospect_id = o.prospect_id
       JOIN membership_plans mp ON mp.id_plan = o.plan_id
+      LEFT JOIN memberships m ON m.id_membership = o.membership_id
+      LEFT JOIN payments pay ON pay.id_membership = m.id_membership
       JOIN users u ON u.id_user = o.assigned_user_id
       WHERE o.opportunity_id = ?
       LIMIT 1
     `, [opportunityId]);
     if (!rows.length) throw new NotFoundException('Oportunidad no encontrada');
-    return rows[0];
+    return {
+      ...rows[0],
+      membership_effective_status: effectiveMembershipStatus(rows[0]),
+    };
   }
 
-  async validateCommercialRelations(prospectId, planId, userId) {
-    const [prospects] = await this.db.query(`
-      SELECT prospect_id, status FROM crm_prospects WHERE prospect_id = ? LIMIT 1
+  async validateCommercialRelations(prospectId, planId, userId, executor = this.db) {
+    const [prospects] = await executor.query(`
+      SELECT prospect_id, status FROM crm_prospects WHERE prospect_id = ? LIMIT 1${executor === this.db ? '' : ' FOR UPDATE'}
     `, [prospectId]);
     if (!prospects.length) throw new BadRequestException('El prospecto seleccionado no existe');
     if (prospects[0].status === 'DISCARDED') {
       throw new BadRequestException('No puedes iniciar una oportunidad con un prospecto descartado');
     }
-    const [plans] = await this.db.query(`
+    const [plans] = await executor.query(`
       SELECT id_plan, price FROM membership_plans WHERE id_plan = ? AND status = 'ACTIVE' LIMIT 1
     `, [planId]);
     if (!plans.length) throw new BadRequestException('El plan seleccionado no existe o está inactivo');
-    const [users] = await this.db.query(`
+    const [users] = await executor.query(`
       SELECT 1
       FROM users u JOIN roles r ON r.id_role = u.id_role
       JOIN erp_role_permissions rp ON rp.id_role = r.id_role
@@ -210,38 +263,37 @@ class CrmOpportunitiesService {
     const planId = positiveId(body.plan_id, 'El plan');
     const userId = positiveId(body.assigned_user_id, 'El responsable');
     const notes = cleanText(body.notes, 'Las observaciones comerciales', 2000);
-    const plan = await this.validateCommercialRelations(prospectId, planId, userId);
-    const [duplicates] = await this.db.query(`
-      SELECT opportunity_id
-      FROM crm_opportunities
-      WHERE prospect_id = ? AND plan_id = ? AND stage NOT IN ('WON', 'LOST')
-      LIMIT 1
-    `, [prospectId, planId]);
-    if (duplicates.length) throw new BadRequestException('Ya existe una oportunidad abierta para este prospecto y plan');
-
     const conn = await this.db.getConnection();
     try {
-      await conn.beginTransaction();
-      const [result] = await conn.query(`
-        INSERT INTO crm_opportunities
-          (prospect_id, plan_id, assigned_user_id, stage, estimated_amount, notes)
-        VALUES (?, ?, ?, 'NEW', ?, ?)
-      `, [prospectId, planId, userId, plan.price, notes]);
-      await conn.query(`
-        INSERT INTO crm_opportunity_history
-          (opportunity_id, previous_stage, new_stage, changed_by, changed_at, change_reason)
-        VALUES (?, NULL, 'NEW', ?, UTC_TIMESTAMP(), 'Oportunidad registrada')
-      `, [result.insertId, actorId]);
-      await this.audit(conn, actorId, 'OPPORTUNITY_CREATE', result.insertId,
-        `Oportunidad registrada para prospecto #${prospectId}, plan #${planId}`);
-      await conn.commit();
-      return this.getById(result.insertId);
+      return await withAdvisoryLocks(conn, [`opportunity:${prospectId}:${planId}`], () =>
+        inTransaction(conn, async () => {
+          const plan = await this.validateCommercialRelations(prospectId, planId, userId, conn);
+          const [duplicates] = await conn.query(`
+            SELECT opportunity_id
+            FROM crm_opportunities
+            WHERE prospect_id = ? AND plan_id = ? AND stage NOT IN ('WON', 'LOST')
+            LIMIT 1
+          `, [prospectId, planId]);
+          if (duplicates.length) throw new BadRequestException('Ya existe una oportunidad abierta para este prospecto y plan');
+          const [result] = await conn.query(`
+            INSERT INTO crm_opportunities
+              (prospect_id, plan_id, assigned_user_id, stage, estimated_amount, notes)
+            VALUES (?, ?, ?, 'NEW', ?, ?)
+          `, [prospectId, planId, userId, plan.price, notes]);
+          await conn.query(`
+            INSERT INTO crm_opportunity_history
+              (opportunity_id, previous_stage, new_stage, changed_by, changed_at, change_reason)
+            VALUES (?, NULL, 'NEW', ?, UTC_TIMESTAMP(), 'Oportunidad registrada')
+          `, [result.insertId, actorId]);
+          await this.audit(conn, actorId, 'OPPORTUNITY_CREATE', result.insertId,
+            `Oportunidad registrada para prospecto #${prospectId}, plan #${planId}`);
+          return this.getById(result.insertId, conn);
+        }));
     } catch (error) {
-      await conn.rollback();
       if (error.code === 'ER_DUP_ENTRY') throw new HttpError(409, 'Ya existe una oportunidad compatible registrada');
       throw error;
     } finally {
-      conn.release();
+      releaseConnection(conn);
     }
   }
 
@@ -266,24 +318,23 @@ class CrmOpportunitiesService {
     }
     const conn = await this.db.getConnection();
     try {
-      await conn.beginTransaction();
-      const [rows] = await conn.query('SELECT opportunity_id, stage FROM crm_opportunities WHERE opportunity_id = ? LIMIT 1 FOR UPDATE', [opportunityId]);
-      if (!rows.length) throw new NotFoundException('Oportunidad no encontrada');
-      if (rows[0].stage === 'WON' || rows[0].stage === 'LOST') throw new BadRequestException('Una oportunidad cerrada no puede modificarse');
-      const assignments = [];
-      const params = [];
-      if (userId !== null) { assignments.push('assigned_user_id = ?'); params.push(userId); }
-      if (notes !== undefined) { assignments.push('notes = ?'); params.push(notes); }
-      params.push(opportunityId);
-      await conn.query(`UPDATE crm_opportunities SET ${assignments.join(', ')} WHERE opportunity_id = ?`, params);
-      await this.audit(conn, actorId, 'OPPORTUNITY_UPDATE', opportunityId, 'Actualizacion de responsable u observaciones comerciales');
-      await conn.commit();
-      return this.getById(opportunityId);
+      return await inTransaction(conn, async () => {
+        const [rows] = await conn.query('SELECT opportunity_id, stage FROM crm_opportunities WHERE opportunity_id = ? LIMIT 1 FOR UPDATE', [opportunityId]);
+        if (!rows.length) throw new NotFoundException('Oportunidad no encontrada');
+        if (rows[0].stage === 'WON' || rows[0].stage === 'LOST') throw new BadRequestException('Una oportunidad cerrada no puede modificarse');
+        const assignments = [];
+        const params = [];
+        if (userId !== null) { assignments.push('assigned_user_id = ?'); params.push(userId); }
+        if (notes !== undefined) { assignments.push('notes = ?'); params.push(notes); }
+        params.push(opportunityId);
+        await conn.query(`UPDATE crm_opportunities SET ${assignments.join(', ')} WHERE opportunity_id = ?`, params);
+        await this.audit(conn, actorId, 'OPPORTUNITY_UPDATE', opportunityId, 'Actualizacion de responsable u observaciones comerciales');
+        return this.getById(opportunityId, conn);
+      });
     } catch (error) {
-      await conn.rollback();
       throw error;
     } finally {
-      conn.release();
+      releaseConnection(conn);
     }
   }
 
@@ -296,27 +347,26 @@ class CrmOpportunitiesService {
     const reason = cleanText(body.change_reason, 'La observación del cambio', 1000);
     const conn = await this.db.getConnection();
     try {
-      await conn.beginTransaction();
-      const [rows] = await conn.query('SELECT opportunity_id, stage FROM crm_opportunities WHERE opportunity_id = ? LIMIT 1 FOR UPDATE', [opportunityId]);
-      if (!rows.length) throw new NotFoundException('Oportunidad no encontrada');
-      const previous = rows[0].stage;
-      if (previous === 'WON' || previous === 'LOST') throw new BadRequestException('Una oportunidad cerrada no puede cambiar de etapa');
-      if (NEXT_STAGE[previous] !== newStage) throw new BadRequestException(`Transición inválida: ${STAGE_LABELS[previous]} solo puede avanzar a ${STAGE_LABELS[NEXT_STAGE[previous]] || 'una etapa permitida'}`);
-      await conn.query('UPDATE crm_opportunities SET stage = ?, closed_at = NULL WHERE opportunity_id = ?', [newStage, opportunityId]);
-      await conn.query(`
-        INSERT INTO crm_opportunity_history
-          (opportunity_id, previous_stage, new_stage, changed_by, changed_at, change_reason)
-        VALUES (?, ?, ?, ?, UTC_TIMESTAMP(), ?)
-      `, [opportunityId, previous, newStage, actorId, reason]);
-      await this.audit(conn, actorId, 'OPPORTUNITY_STAGE_CHANGE', opportunityId,
-        `Cambio de etapa ${STAGE_LABELS[previous]} a ${STAGE_LABELS[newStage]}`);
-      await conn.commit();
-      return this.getById(opportunityId);
+      return await inTransaction(conn, async () => {
+        const [rows] = await conn.query('SELECT opportunity_id, stage FROM crm_opportunities WHERE opportunity_id = ? LIMIT 1 FOR UPDATE', [opportunityId]);
+        if (!rows.length) throw new NotFoundException('Oportunidad no encontrada');
+        const previous = rows[0].stage;
+        if (previous === 'WON' || previous === 'LOST') throw new BadRequestException('Una oportunidad cerrada no puede cambiar de etapa');
+        if (NEXT_STAGE[previous] !== newStage) throw new BadRequestException(`Transición inválida: ${STAGE_LABELS[previous]} solo puede avanzar a ${STAGE_LABELS[NEXT_STAGE[previous]] || 'una etapa permitida'}`);
+        await conn.query('UPDATE crm_opportunities SET stage = ?, closed_at = NULL WHERE opportunity_id = ?', [newStage, opportunityId]);
+        await conn.query(`
+          INSERT INTO crm_opportunity_history
+            (opportunity_id, previous_stage, new_stage, changed_by, changed_at, change_reason)
+          VALUES (?, ?, ?, ?, UTC_TIMESTAMP(), ?)
+        `, [opportunityId, previous, newStage, actorId, reason]);
+        await this.audit(conn, actorId, 'OPPORTUNITY_STAGE_CHANGE', opportunityId,
+          `Cambio de etapa ${STAGE_LABELS[previous]} a ${STAGE_LABELS[newStage]}`);
+        return this.getById(opportunityId, conn);
+      });
     } catch (error) {
-      await conn.rollback();
       throw error;
     } finally {
-      conn.release();
+      releaseConnection(conn);
     }
   }
 
@@ -327,29 +377,28 @@ class CrmOpportunitiesService {
     const changeReason = cleanText(body.change_reason, 'La observación del cambio', 1000) || lossReason;
     const conn = await this.db.getConnection();
     try {
-      await conn.beginTransaction();
-      const [rows] = await conn.query('SELECT opportunity_id, stage FROM crm_opportunities WHERE opportunity_id = ? LIMIT 1 FOR UPDATE', [opportunityId]);
-      if (!rows.length) throw new NotFoundException('Oportunidad no encontrada');
-      const previous = rows[0].stage;
-      if (previous === 'WON' || previous === 'LOST') throw new BadRequestException('La oportunidad ya se encuentra cerrada');
-      await conn.query(`
-        UPDATE crm_opportunities SET stage = 'LOST', loss_reason = ?, closed_at = UTC_TIMESTAMP()
-        WHERE opportunity_id = ?
-      `, [lossReason, opportunityId]);
-      await conn.query(`
-        INSERT INTO crm_opportunity_history
-          (opportunity_id, previous_stage, new_stage, changed_by, changed_at, change_reason)
-        VALUES (?, ?, 'LOST', ?, UTC_TIMESTAMP(), ?)
-      `, [opportunityId, previous, actorId, changeReason]);
-      await this.audit(conn, actorId, 'OPPORTUNITY_CLOSE_LOST', opportunityId,
-        `Oportunidad cerrada como perdida: ${lossReason}`);
-      await conn.commit();
-      return this.getById(opportunityId);
+      return await inTransaction(conn, async () => {
+        const [rows] = await conn.query('SELECT opportunity_id, stage FROM crm_opportunities WHERE opportunity_id = ? LIMIT 1 FOR UPDATE', [opportunityId]);
+        if (!rows.length) throw new NotFoundException('Oportunidad no encontrada');
+        const previous = rows[0].stage;
+        if (previous === 'WON' || previous === 'LOST') throw new BadRequestException('La oportunidad ya se encuentra cerrada');
+        await conn.query(`
+          UPDATE crm_opportunities SET stage = 'LOST', loss_reason = ?, closed_at = UTC_TIMESTAMP()
+          WHERE opportunity_id = ?
+        `, [lossReason, opportunityId]);
+        await conn.query(`
+          INSERT INTO crm_opportunity_history
+            (opportunity_id, previous_stage, new_stage, changed_by, changed_at, change_reason)
+          VALUES (?, ?, 'LOST', ?, UTC_TIMESTAMP(), ?)
+        `, [opportunityId, previous, actorId, changeReason]);
+        await this.audit(conn, actorId, 'OPPORTUNITY_CLOSE_LOST', opportunityId,
+          `Oportunidad cerrada como perdida: ${lossReason}`);
+        return this.getById(opportunityId, conn);
+      });
     } catch (error) {
-      await conn.rollback();
       throw error;
     } finally {
-      conn.release();
+      releaseConnection(conn);
     }
   }
 
@@ -390,69 +439,78 @@ class CrmOpportunitiesService {
     const changeReason = cleanText(body.change_reason, 'La observación del cambio', 1000) || 'Cierre ganado con membresía y pago válidos';
     const conn = await this.db.getConnection();
     try {
-      await conn.beginTransaction();
-      const [opportunities] = await conn.query(`
-        SELECT o.*, p.customer_id, p.status AS prospect_status
-        FROM crm_opportunities o
-        JOIN crm_prospects p ON p.prospect_id = o.prospect_id
-        WHERE o.opportunity_id = ? LIMIT 1 FOR UPDATE
-      `, [opportunityId]);
-      if (!opportunities.length) throw new NotFoundException('Oportunidad no encontrada');
-      const opportunity = opportunities[0];
-      if (opportunity.stage === 'WON' || opportunity.stage === 'LOST') throw new BadRequestException('La oportunidad ya se encuentra cerrada');
-      if (opportunity.stage !== 'ENROLLMENT_PENDING') throw new BadRequestException('La oportunidad debe estar en Inscripción en trámite para cerrarla como ganada');
-      if (!opportunity.customer_id) throw new BadRequestException('El prospecto no tiene un cliente asociado. Continúa el registro desde Operaciones');
+      return await withAdvisoryLocks(conn, [`membership:${membershipId}`], () =>
+        inTransaction(conn, async () => {
+          const [opportunities] = await conn.query(`
+            SELECT o.*, p.customer_id, p.status AS prospect_status
+            FROM crm_opportunities o
+            JOIN crm_prospects p ON p.prospect_id = o.prospect_id
+            WHERE o.opportunity_id = ? LIMIT 1 FOR UPDATE
+          `, [opportunityId]);
+          if (!opportunities.length) throw new NotFoundException('Oportunidad no encontrada');
+          const opportunity = opportunities[0];
+          if (opportunity.stage === 'WON' || opportunity.stage === 'LOST') throw new BadRequestException('La oportunidad ya se encuentra cerrada');
+          if (opportunity.stage !== 'ENROLLMENT_PENDING') throw new BadRequestException('La oportunidad debe estar en Inscripción en trámite para cerrarla como ganada');
+          if (opportunity.prospect_status === 'DISCARDED') throw new BadRequestException('No se puede cerrar como ganada una oportunidad de un prospecto descartado');
+          if (!opportunity.customer_id) throw new BadRequestException('El prospecto no tiene un cliente asociado. Continúa el registro desde Operaciones');
 
-      const [memberships] = await conn.query(`
-        SELECT m.id_membership, m.id_customer, m.id_plan, m.status, m.start_date, m.end_date
-        FROM memberships m
-        WHERE m.id_membership = ? LIMIT 1 FOR UPDATE
-      `, [membershipId]);
-      if (!memberships.length) throw new BadRequestException('La membresía seleccionada no existe');
-      const membership = memberships[0];
-      if (membership.id_customer !== opportunity.customer_id) throw new BadRequestException('La membresía pertenece a otro cliente');
-      if (membership.id_plan !== opportunity.plan_id) throw new BadRequestException('La membresía corresponde a otro plan');
-      if (membership.status === 'CANCELLED' || membership.status === 'EXPIRED') throw new BadRequestException('La membresía está anulada, cancelada o vencida');
-      if (membership.status !== 'ACTIVE') throw new BadRequestException('La membresía sigue pendiente de pago y activación. Continúa desde Finanzas / Pagos');
+          const [memberships] = await conn.query(`
+            SELECT m.id_membership, m.id_customer, m.id_plan, m.status,
+                   DATE_FORMAT(m.start_date, '%Y-%m-%d') AS start_date,
+                   DATE_FORMAT(m.end_date, '%Y-%m-%d') AS end_date
+            FROM memberships m
+            WHERE m.id_membership = ? LIMIT 1 FOR UPDATE
+          `, [membershipId]);
+          if (!memberships.length) throw new BadRequestException('La membresía seleccionada no existe');
+          const membership = memberships[0];
+          if (Number(membership.id_customer) !== Number(opportunity.customer_id)) throw new BadRequestException('La membresía pertenece a otro cliente');
+          if (Number(membership.id_plan) !== Number(opportunity.plan_id)) throw new BadRequestException('La membresía corresponde a otro plan');
+          if (membership.status === 'CANCELLED' || membership.status === 'EXPIRED') throw new BadRequestException('La membresía está anulada, cancelada o vencida');
+          if (membership.status !== 'ACTIVE') throw new BadRequestException('La membresía sigue pendiente de pago y activación. Continúa desde Finanzas / Pagos');
+          if (!membership.start_date || membership.start_date > boliviaDate()) {
+            throw new BadRequestException('La membresía todavía no está vigente según su fecha de inicio');
+          }
+          if (!membership.end_date || membership.end_date < boliviaDate()) {
+            throw new BadRequestException('La membresía se encuentra vencida según su fecha de vigencia');
+          }
 
-      const [customers] = await conn.query('SELECT id_customer, status FROM customers WHERE id_customer = ? LIMIT 1', [membership.id_customer]);
-      if (!customers.length || customers[0].status !== 'ACTIVE') throw new BadRequestException('El cliente de la membresía no está activo');
-      const [plans] = await conn.query("SELECT id_plan, status FROM membership_plans WHERE id_plan = ? LIMIT 1", [membership.id_plan]);
-      if (!plans.length || plans[0].status !== 'ACTIVE') throw new BadRequestException('El plan de la membresía no está activo');
+          const [customers] = await conn.query('SELECT id_customer, status FROM customers WHERE id_customer = ? LIMIT 1', [membership.id_customer]);
+          if (!customers.length || customers[0].status !== 'ACTIVE') throw new BadRequestException('El cliente de la membresía no está activo');
+          const [plans] = await conn.query('SELECT id_plan FROM membership_plans WHERE id_plan = ? LIMIT 1', [membership.id_plan]);
+          if (!plans.length) throw new BadRequestException('El plan asociado a la membresía no existe');
 
-      const [payments] = await conn.query(`
-        SELECT id_payment, status FROM payments
-        WHERE id_membership = ? LIMIT 1
-      `, [membershipId]);
-      if (!payments.length) throw new BadRequestException('La membresía no tiene un pago registrado');
-      if (payments[0].status !== 'REGISTERED') throw new BadRequestException('El pago registrado se encuentra anulado o no es válido');
+          const [payments] = await conn.query(`
+            SELECT id_payment, status FROM payments
+            WHERE id_membership = ? LIMIT 1 FOR UPDATE
+          `, [membershipId]);
+          if (!payments.length) throw new BadRequestException('La membresía no tiene un pago registrado');
+          if (payments[0].status !== 'REGISTERED') throw new BadRequestException('El pago registrado se encuentra anulado o no es válido');
 
-      const [linked] = await conn.query(`
-        SELECT opportunity_id FROM crm_opportunities
-        WHERE membership_id = ? AND opportunity_id <> ? LIMIT 1
-      `, [membershipId, opportunityId]);
-      if (linked.length) throw new BadRequestException('La membresía ya está vinculada a otra oportunidad');
+          const [linked] = await conn.query(`
+            SELECT opportunity_id FROM crm_opportunities
+            WHERE membership_id = ? AND opportunity_id <> ? LIMIT 1
+          `, [membershipId, opportunityId]);
+          if (linked.length) throw new BadRequestException('La membresía ya está vinculada a otra oportunidad');
 
-      await conn.query(`
-        UPDATE crm_opportunities
-        SET stage = 'WON', membership_id = ?, loss_reason = NULL,
-            closed_at = UTC_TIMESTAMP()
-        WHERE opportunity_id = ?
-      `, [membershipId, opportunityId]);
-      await conn.query(`
-        INSERT INTO crm_opportunity_history
-          (opportunity_id, previous_stage, new_stage, changed_by, changed_at, change_reason)
-        VALUES (?, 'ENROLLMENT_PENDING', 'WON', ?, UTC_TIMESTAMP(), ?)
-      `, [opportunityId, actorId, changeReason]);
-      await this.audit(conn, actorId, 'OPPORTUNITY_CLOSE_WON', opportunityId,
-        `Oportunidad ganada y vinculada a membresía #${membershipId}`);
-      await conn.commit();
-      return this.getById(opportunityId);
+          await conn.query(`
+            UPDATE crm_opportunities
+            SET stage = 'WON', membership_id = ?, loss_reason = NULL,
+                closed_at = UTC_TIMESTAMP()
+            WHERE opportunity_id = ?
+          `, [membershipId, opportunityId]);
+          await conn.query(`
+            INSERT INTO crm_opportunity_history
+              (opportunity_id, previous_stage, new_stage, changed_by, changed_at, change_reason)
+            VALUES (?, 'ENROLLMENT_PENDING', 'WON', ?, UTC_TIMESTAMP(), ?)
+          `, [opportunityId, actorId, changeReason]);
+          await this.audit(conn, actorId, 'OPPORTUNITY_CLOSE_WON', opportunityId,
+            `Oportunidad ganada y vinculada a membresía #${membershipId}`);
+          return this.getById(opportunityId, conn);
+        }));
     } catch (error) {
-      await conn.rollback();
       throw error;
     } finally {
-      conn.release();
+      releaseConnection(conn);
     }
   }
 

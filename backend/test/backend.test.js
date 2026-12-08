@@ -8,7 +8,19 @@ const Plans = require('../services/membership-plans.service');
 const Memberships = require('../services/memberships.service');
 const Attendances = require('../services/customer-attendances.service');
 const {createRepository} = require('../repositories/mysql.repository');
-function repo(extra={}) { return {find:async()=>[],findOne:async()=>null,create:x=>({...x}),save:async x=>({...x}),expireBefore:async()=>{},findDuplicatePhone:async()=>null,findDuplicateName:async()=>null,...extra}; }
+function repo(extra={}) {
+ const connection={
+  beginTransaction:async()=>{},commit:async()=>{},rollback:async()=>{},release:()=>{},
+  async query(sql) {
+   if (/GET_LOCK/.test(sql)) return [[{acquired:1}]];
+   if (/RELEASE_LOCK/.test(sql)) return [[{released:1}]];
+   if (/FROM crm_prospects/.test(sql)) return [[]];
+   if (/FROM customers/.test(sql)) return [[]];
+   return [{affectedRows:1}];
+  },
+ };
+ return {find:async()=>[],findOne:async()=>null,create:x=>({...x}),save:async x=>({...x}),expireBefore:async()=>{},findDuplicatePhone:async()=>null,findDuplicateName:async()=>null,withConnection:callback=>callback(connection),...extra};
+}
 const customer={id_customer:1,first_name:'Ana',last_name:'Perez',phone:'7654321',status:'ACTIVE'};
 const plan={id_plan:2,duration_days:30,price:'120.50',status:'ACTIVE'};
 function memberships(current=null, overlap=null, c=customer, p=plan) {
@@ -28,7 +40,8 @@ async function http(db, fn, options={}) {
 }
 function sqlQueue(steps) {
  const calls=[];
- return {calls,async query(sql,params){calls.push([sql,params]);const step=steps.shift();assert.ok(step,'Unexpected SQL: '+sql);assert.match(sql,step.match);if(step.error)throw step.error;return [step.rows??[]];},done(){assert.equal(steps.length,0);}};
+ const query=async(sql,params)=>{calls.push([sql,params]);const step=steps.shift();assert.ok(step,'Unexpected SQL: '+sql);assert.match(sql,step.match);if(step.error)throw step.error;return [step.rows??[]];};
+ return {calls,query,async getConnection(){return {query,beginTransaction:async()=>{},commit:async()=>{},rollback:async()=>{},release:()=>{}};},done(){assert.equal(steps.length,0);}};
 }
 test('root, CORS, 404 and all four list routes',async()=>{
  const db={async query(sql){return [sql.startsWith('UPDATE')?{affectedRows:0}:[]];}};
@@ -82,24 +95,41 @@ test('malformed JSON is 400 and DB errors do not expose details',async()=>{
  });
 });
 test('customer create through HTTP normalizes, parameterizes and blocks injected fields',async()=>{
- const db=sqlQueue([{match:/TRIM\(phone\)/},{match:/LOWER\(TRIM\(first_name\)\)/},{match:/INSERT INTO `customers`/,rows:{insertId:7}},{match:/SELECT.*FROM `customers`/,rows:[{...customer,id_customer:7}]}]);
+ const db=sqlQueue([
+  {match:/GET_LOCK/,rows:[{acquired:1}]},
+  {match:/FROM crm_prospects/,rows:[]},
+  {match:/FROM customers/,rows:[]},
+  {match:/INSERT INTO `customers`/,rows:{insertId:7}},
+  {match:/SELECT.*FROM `customers`/,rows:[{...customer,id_customer:7}]},
+  {match:/RELEASE_LOCK/,rows:[{released:1}]},
+ ]);
  await http(db,async request=>{const r=await request('POST','/customers',{first_name:' Ana ',last_name:' Perez ',phone:'76 54321',email:' ',notes:' note ',status:'INACTIVE',id_customer:99});assert.equal(r.status,201);assert.equal(r.data.id_customer,7);});
- assert.equal(db.calls[0][1][0],'7654321');assert.equal(db.calls[2][0].includes('status'),false);assert.equal(db.calls[2][0].includes('Ana'),false);db.done();
+ assert.equal(db.calls[3][0].includes('status'),false);assert.equal(db.calls[3][0].includes('Ana'),false);db.done();
 });
 test('customers normalize whitespace and optional data',async()=>{
  const s=new Customers(repo());const result=await s.create({first_name:' Ana  Maria ',last_name:' Perez ',phone:' 76 54321 ',email:' ',birth_date:'',notes:' hi '});
  assert.equal(result.first_name,'Ana Maria');assert.equal(result.phone,'7654321');assert.equal(result.email,null);assert.equal(result.birth_date,null);assert.equal(result.notes,'hi');
 });
-test('customers preserve required field, phone and name duplicate rules',async()=>{
+test('customers preserve required fields, block contact duplicates and permit name-only matches',async()=>{
  const s=new Customers(repo());
  for(const data of [{...customer,first_name:'A'},{...customer,last_name:'P'},{...customer,phone:'12'},{...customer,phone:'abcdefg'}]) await rejectsStatus(()=>s.create(data),400);
- await rejectsStatus(()=>new Customers(repo({findDuplicatePhone:async()=>customer})).create(customer),400,'7654321');
- await rejectsStatus(()=>new Customers(repo({findDuplicateName:async()=>customer})).create(customer),400,'Posible cliente duplicado');
+ const withContacts=(rows)=>repo({withConnection:callback=>callback({
+  beginTransaction:async()=>{},commit:async()=>{},rollback:async()=>{},release:()=>{},
+  async query(sql) {
+   if (/GET_LOCK/.test(sql)) return [[{acquired:1}]];
+   if (/RELEASE_LOCK/.test(sql)) return [[{released:1}]];
+   if (/FROM crm_prospects/.test(sql)) return [[]];
+   if (/FROM customers/.test(sql)) return [rows];
+   return [{affectedRows:1}];
+  },
+ })});
+ await rejectsStatus(()=>new Customers(withContacts([customer])).create(customer),400,'teléfono o correo');
+ const sameName = await new Customers(withContacts([{...customer,phone:'1234567'}])).create(customer);
+ assert.equal(sameName.first_name,customer.first_name);
 });
 test('customer updates exclude own ID and clear nullable fields',async()=>{
- let excluded;
- const s=new Customers(repo({findOne:async()=>({...customer}),findDuplicatePhone:async(p,id)=>{excluded=id;return null;}}));
- const r=await s.update(1,{email:null,notes:'',birth_date:null});assert.equal(excluded,1);assert.equal(r.email,null);assert.equal(r.notes,null);assert.equal(r.phone,customer.phone);
+ const s=new Customers(repo({findOne:async()=>({...customer})}));
+ const r=await s.update(1,{email:null,notes:'',birth_date:null});assert.equal(r.email,null);assert.equal(r.notes,null);assert.equal(r.phone,customer.phone);
  await rejectsStatus(()=>new Customers(repo()).update(1,{}),404);
 });
 test('customer DB duplicate races preserve original 400',async()=>{
