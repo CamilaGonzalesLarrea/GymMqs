@@ -418,3 +418,5 @@ class CrmDashboardService {
 module.exports = CrmDashboardService;
 module.exports.dateOnly = dateOnly;
 module.exports.dateRangeForPeriod = dateRangeForPeriod;
+module.exports.localDateTime = localDateTime;
+module.exports.todayInBolivia = todayInBolivia;

@@ -208,6 +208,22 @@ function Sidebar() {
                 </Link>
               ))}
             </div>
+            <div className="sidebar-submenu" role="group" aria-label="Indicadores y reportes comerciales">
+              <Link
+                to="/erp/crm"
+                className={location.pathname === '/erp/crm' ? 'active' : ''}
+                aria-current={location.pathname === '/erp/crm' ? 'page' : undefined}
+              >
+                CRM · Indicadores
+              </Link>
+              <Link
+                to="/erp/crm/reports"
+                className={location.pathname === '/erp/crm/reports' ? 'active' : ''}
+                aria-current={location.pathname === '/erp/crm/reports' ? 'page' : undefined}
+              >
+                CRM · Reportes comerciales
+              </Link>
+            </div>
           </>
         )}
 
@@ -239,6 +255,9 @@ function Sidebar() {
           <>
             <NavLink to="/erp/crm" end className={navClass}>
               CRM / Dashboard
+            </NavLink>
+            <NavLink to="/erp/crm/reports" end className={navClass}>
+              CRM / Reportes
             </NavLink>
             <NavLink to="/erp/crm/prospects" end className={navClass}>
               CRM / Prospectos

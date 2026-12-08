@@ -1,0 +1,224 @@
+@import './CrmProspects.css';
+
+.crm-report-header-actions,
+.crm-report-filter-actions,
+.crm-report-pager-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.crm-report-tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 14px;
+  padding-bottom: 5px;
+  overflow-x: auto;
+  border-bottom: 1px solid #292929;
+  scrollbar-width: thin;
+}
+
+.crm-report-tabs button {
+  flex: 0 0 auto;
+  border: 1px solid transparent;
+  border-radius: 8px 8px 0 0;
+  padding: 10px 14px;
+  background: transparent;
+  color: #999;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.crm-report-tabs button:hover {
+  color: #fff;
+  background: #171717;
+}
+
+.crm-report-tabs button.active {
+  border-color: #333 #333 #c00025;
+  background: #171717;
+  color: #fff;
+  box-shadow: inset 0 -2px #c00025;
+}
+
+.crm-report-tabs button:focus-visible,
+.crm-reports-content a:focus-visible,
+.crm-reports-content button:focus-visible,
+.crm-report-filters input:focus-visible,
+.crm-report-filters select:focus-visible {
+  outline: 2px solid #e00035;
+  outline-offset: 2px;
+}
+
+.crm-report-filters {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 11px;
+  margin-bottom: 18px;
+  padding: 15px;
+  border: 1px solid #292929;
+  border-radius: 12px;
+  background: #121212;
+}
+
+.crm-report-filters label {
+  display: grid;
+  min-width: 150px;
+  gap: 6px;
+  color: #aaa;
+  font-size: 12px;
+}
+
+.crm-report-filters input,
+.crm-report-filters select {
+  min-height: 41px;
+  min-width: 0;
+  border: 1px solid #333;
+  border-radius: 8px;
+  padding: 9px 11px;
+  background: #1a1a1a;
+  color: #fff;
+  font: inherit;
+  font-size: 13px;
+}
+
+.crm-report-filter-actions {
+  margin-left: auto;
+}
+
+.crm-report-header-actions .crm-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.crm-report-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.crm-report-summary-card {
+  min-width: 0;
+  padding: 15px 17px;
+  border: 1px solid #292929;
+  border-radius: 11px;
+  background: #131313;
+}
+
+.crm-report-summary-card span,
+.crm-report-summary-card small {
+  display: block;
+  color: #999;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.crm-report-summary-card strong {
+  display: block;
+  margin-top: 8px;
+  color: #fff;
+  font-size: 24px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.crm-report-summary-card small {
+  margin-top: 5px;
+  color: #777;
+  font-size: 11px;
+}
+
+.crm-report-panel {
+  min-width: 0;
+}
+
+.crm-report-panel-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 15px 18px;
+  border-bottom: 1px solid #292929;
+}
+
+.crm-report-panel-heading h2 {
+  margin: 0;
+  color: #eee;
+  font-size: 16px;
+}
+
+.crm-report-panel-heading span {
+  display: inline-block;
+  margin-top: 5px;
+  color: #888;
+  font-size: 11px;
+}
+
+.crm-report-table {
+  min-width: 850px;
+}
+
+.crm-report-table td {
+  white-space: normal;
+  min-width: 110px;
+}
+
+.crm-report-metric-rows {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+  padding: 18px;
+}
+
+.crm-report-metric-rows article {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid #292929;
+  border-radius: 10px;
+  background: #171717;
+}
+
+.crm-report-metric-rows span {
+  color: #999;
+  font-size: 12px;
+}
+
+.crm-report-metric-rows strong {
+  color: #fff;
+  font-size: 20px;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 700px) {
+  .crm-report-header-actions {
+    width: 100%;
+  }
+
+  .crm-report-header-actions button {
+    flex: 1;
+  }
+
+  .crm-report-filters label {
+    flex: 1 1 100%;
+  }
+
+  .crm-report-filter-actions {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .crm-report-filter-actions button {
+    width: 100%;
+  }
+
+  .crm-report-panel-heading {
+    align-items: flex-start;
+  }
+}

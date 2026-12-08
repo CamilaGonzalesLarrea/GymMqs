@@ -322,6 +322,10 @@ function createApp(db, options = {}) {
     '/api/erp/crm/dashboard',
     require('./routes/crm-dashboard.routes')(db),
   );
+  app.use(
+    '/api/erp/crm/reports',
+    require('./routes/crm-reports.routes')(db),
+  );
   if (typeof db?.getConnection === 'function') {
     app.use(
       '/api/erp/crm/prospects',
