@@ -318,6 +318,10 @@ function createApp(db, options = {}) {
   );
 
   // CRM / Gestion de prospectos. Las rutas reutilizan JWT y permisos CRM.
+  app.use(
+    '/api/erp/crm/dashboard',
+    require('./routes/crm-dashboard.routes')(db),
+  );
   if (typeof db?.getConnection === 'function') {
     app.use(
       '/api/erp/crm/prospects',

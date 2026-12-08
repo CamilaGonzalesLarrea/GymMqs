@@ -1,0 +1,330 @@
+.crm-dashboard-content {
+  padding-bottom: 48px;
+}
+
+.crm-dashboard-filters {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 20px;
+  padding: 16px;
+  border: 1px solid #292929;
+  border-radius: 12px;
+  background: #121212;
+}
+
+.crm-dashboard-filters label {
+  display: grid;
+  min-width: 170px;
+  gap: 7px;
+  color: #aaa;
+  font-size: 12px;
+}
+
+.crm-dashboard-filters select,
+.crm-dashboard-filters input {
+  min-height: 42px;
+  border: 1px solid #333;
+  border-radius: 8px;
+  padding: 9px 12px;
+  background: #1a1a1a;
+  color: #fff;
+  font: inherit;
+}
+
+.crm-dashboard-reference {
+  flex: 1 1 100%;
+  margin: 0;
+  color: #888;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.crm-dashboard-refreshing {
+  margin: 0 0 12px;
+  color: #aaa;
+  font-size: 12px;
+}
+
+.crm-dashboard-cards {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 20px;
+}
+
+.crm-dashboard-card {
+  min-width: 0;
+  min-height: 126px;
+  padding: 17px;
+  border: 1px solid #292929;
+  border-radius: 12px;
+  background: linear-gradient(145deg, #171717, #111);
+}
+
+.crm-dashboard-card span,
+.crm-dashboard-card small {
+  display: block;
+  color: #999;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.crm-dashboard-card strong {
+  display: block;
+  margin: 12px 0 8px;
+  color: #fff;
+  font-size: clamp(20px, 2.2vw, 28px);
+  font-weight: 650;
+  line-height: 1.1;
+  overflow-wrap: anywhere;
+}
+
+.crm-dashboard-card small {
+  color: #777;
+  font-size: 11px;
+}
+
+.crm-dashboard-charts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.crm-dashboard-panel {
+  min-height: 330px;
+}
+
+.crm-dashboard-chart {
+  min-width: 0;
+  margin: 0;
+  padding: 20px 18px 14px;
+}
+
+.crm-dashboard-chart-caption {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.crm-dashboard-chart-caption h2,
+.crm-dashboard-section-heading h2 {
+  margin: 0;
+  color: #eee;
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.crm-dashboard-chart-caption span {
+  color: #888;
+  font-size: 11px;
+}
+
+.crm-stage-chart,
+.crm-trend-chart {
+  display: block;
+  width: 100%;
+  height: 245px;
+  overflow: visible;
+}
+
+.crm-chart-axis {
+  stroke: #414141;
+  stroke-width: 1;
+}
+
+.crm-chart-grid {
+  stroke: #292929;
+  stroke-width: 1;
+}
+
+.crm-chart-label,
+.crm-chart-axis-label {
+  fill: #999;
+  font-family: "Segoe UI", Arial, sans-serif;
+  font-size: 10px;
+}
+
+.crm-chart-value {
+  fill: #eee;
+  font-family: "Segoe UI", Arial, sans-serif;
+  font-size: 12px;
+}
+
+.crm-stage-bar {
+  fill: #c00025;
+  transition: opacity .2s ease;
+}
+
+.crm-stage-bar:hover {
+  opacity: .75;
+}
+
+.crm-stage-won {
+  fill: #27a269;
+}
+
+.crm-stage-lost {
+  fill: #72545a;
+}
+
+.crm-trend-area {
+  fill: rgba(192, 0, 37, .16);
+}
+
+.crm-trend-line {
+  fill: none;
+  stroke: #e12b4e;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 3;
+}
+
+.crm-trend-point {
+  fill: #ff6b81;
+  stroke: #121212;
+  stroke-width: 2;
+}
+
+.crm-dashboard-upcoming {
+  margin-bottom: 20px;
+}
+
+.crm-dashboard-section-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 18px 20px;
+  border-bottom: 1px solid #292929;
+}
+
+.crm-dashboard-section-heading p {
+  margin: 6px 0 0;
+  color: #888;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.crm-dashboard-activity-list {
+  display: grid;
+}
+
+.crm-dashboard-activity {
+  display: grid;
+  grid-template-columns: minmax(145px, .7fr) minmax(0, 2fr);
+  gap: 16px;
+  padding: 16px 20px;
+  border-bottom: 1px solid #222;
+}
+
+.crm-dashboard-activity:last-child {
+  border-bottom: 0;
+}
+
+.crm-dashboard-activity-date {
+  color: #ff9aab;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.crm-dashboard-person {
+  color: #eee;
+  font-size: 13px;
+  font-weight: 650;
+  text-decoration-color: #555;
+  text-underline-offset: 3px;
+}
+
+.crm-dashboard-person:hover {
+  color: #ff9aab;
+}
+
+.crm-dashboard-activity h3 {
+  margin: 5px 0;
+  color: #ddd;
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.crm-dashboard-activity p {
+  margin: 0;
+  color: #888;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.crm-dashboard-empty {
+  margin: 0;
+  padding: 30px 18px;
+  color: #888;
+  font-size: 13px;
+  text-align: center;
+}
+
+.crm-dashboard-no-data {
+  margin-top: 12px;
+  border: 1px dashed #333;
+  border-radius: 10px;
+}
+
+.crm-dashboard-content button:focus-visible,
+.crm-dashboard-content a:focus-visible,
+.crm-dashboard-content select:focus-visible,
+.crm-dashboard-content input:focus-visible {
+  outline: 2px solid #e00035;
+  outline-offset: 2px;
+}
+
+@media (max-width: 1250px) {
+  .crm-dashboard-cards {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 900px) {
+  .crm-dashboard-charts {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 700px) {
+  .crm-dashboard-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .crm-dashboard-content {
+    padding: 24px 16px 40px;
+  }
+
+  .crm-dashboard-filters label {
+    flex: 1 1 100%;
+  }
+
+  .crm-dashboard-activity {
+    grid-template-columns: 1fr;
+    gap: 8px;
+    padding: 15px 16px;
+  }
+
+  .crm-dashboard-card {
+    min-height: 116px;
+    padding: 14px;
+  }
+
+  .crm-dashboard-card strong {
+    font-size: 21px;
+  }
+}
+
+@media (max-width: 380px) {
+  .crm-dashboard-cards {
+    grid-template-columns: 1fr;
+  }
+}
