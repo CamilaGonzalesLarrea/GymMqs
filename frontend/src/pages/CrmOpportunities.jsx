@@ -3,6 +3,7 @@ import CrmActivityForm from '../components/CrmActivityForm';
 import CrmActivityHistory from '../components/CrmActivityHistory';
 import Sidebar from '../components/Sidebar';
 import { erpRequest } from '../config/erpApi';
+import { trapModalTab } from '../components/crmModalKeyboard';
 import './CrmOpportunities.css';
 
 const ROOT = '/api/erp/crm/opportunities';
@@ -416,7 +417,7 @@ export default function CrmOpportunities() {
 
       {modal && (
         <div className="crm-op-modal-bg" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeModal(); }}>
-          <div className="crm-op-modal" role="dialog" aria-modal="true" aria-label={modal.title} tabIndex="-1" ref={modalRef}>
+          <div className="crm-op-modal" role="dialog" aria-modal="true" aria-label={modal.title} tabIndex="-1" ref={modalRef} onKeyDown={(event) => trapModalTab(event, modalRef.current)}>
             <div className="crm-op-modal-header"><h2>{modal.title}</h2><button type="button" onClick={closeModal} disabled={saving} aria-label="Cerrar">×</button></div>
             {modalError && <div className="crm-op-modal-error" role="alert">{modalError}</div>}
 

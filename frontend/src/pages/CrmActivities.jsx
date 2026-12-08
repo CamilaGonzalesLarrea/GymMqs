@@ -5,6 +5,7 @@ import { activityActionLabel } from '../components/crmActivityLabels';
 import { erpRequest } from '../config/erpApi';
 import { activityListParams } from './crmActivityFilters';
 import { apiDateTime, trimmed } from './crmActivityForm';
+import { trapModalTab } from '../components/crmModalKeyboard';
 import './CrmActivities.css';
 
 const ROOT = '/api/erp/crm/activities';
@@ -315,7 +316,7 @@ export default function CrmActivities() {
         {!loading && data.items.length === 0 && <div className="crm-empty">No existen actividades con los filtros seleccionados.</div>}
       </section>
 
-      {modal && <div className="crm-modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) closeModal(); }}><section ref={modalRef} tabIndex={-1} className="crm-modal crm-modal-small" role="dialog" aria-modal="true" aria-label={modal.title}>
+      {modal && <div className="crm-modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) closeModal(); }}><section ref={modalRef} tabIndex={-1} className="crm-modal crm-modal-small" role="dialog" aria-modal="true" aria-label={modal.title} onKeyDown={(event) => trapModalTab(event, modalRef.current)}>
         <header className="crm-modal-header"><h2>{modal.title}</h2><button className="crm-secondary" type="button" onClick={closeModal}>Cerrar</button></header>
         <div className="crm-modal-body">
           {modalError && <div className="crm-form-error crm-modal-error" role="alert">{modalError}</div>}

@@ -324,7 +324,7 @@ export default function CrmDashboard() {
             )}
             {data?.period && (
               <p className="crm-dashboard-reference">
-                Zona horaria: Bolivia (America/La_Paz). Actividades pendientes y vencidas al {asOf}.
+                Hora de Bolivia: actividades pendientes y vencidas al {asOf}.
               </p>
             )}
           </section>

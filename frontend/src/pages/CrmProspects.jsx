@@ -3,6 +3,7 @@ import CrmActivityForm from '../components/CrmActivityForm';
 import Sidebar from '../components/Sidebar';
 import CrmActivityHistory from '../components/CrmActivityHistory';
 import { erpRequest } from '../config/erpApi';
+import { trapModalTab } from '../components/crmModalKeyboard';
 import './CrmProspects.css';
 
 const ROOT = '/api/erp/crm/prospects';
@@ -405,20 +406,7 @@ export default function CrmProspects() {
           role="dialog"
           aria-modal="true"
           aria-label={modal.title}
-          onKeyDown={(event) => {
-            if (event.key !== 'Tab') return;
-            const focusable = modalRef.current?.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])');
-            if (!focusable?.length) return;
-            const first = focusable[0];
-            const last = focusable[focusable.length - 1];
-            if (event.shiftKey && document.activeElement === first) {
-              event.preventDefault();
-              last.focus();
-            } else if (!event.shiftKey && document.activeElement === last) {
-              event.preventDefault();
-              first.focus();
-            }
-          }}
+          onKeyDown={(event) => trapModalTab(event, modalRef.current)}
         >
           <header className="crm-modal-header"><h2>{modal.title}</h2><button className="crm-secondary" type="button" onClick={closeModal}>Cerrar</button></header>
           <div className="crm-modal-body">
